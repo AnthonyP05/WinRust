@@ -178,12 +178,30 @@ unsafe extern "system" fn ask_missing(h: HWND, msg: LPARAM) -> i32 {
     1
 }
 
+// Neither HWND_BROADCAST nor EnumWindows reaches a message-only tray owner.
+fn message_windows() -> impl Iterator<Item = HWND> {
+    let mut h = null_mut();
+    std::iter::from_fn(move || {
+        h = unsafe { FindWindowExW(HWND_MESSAGE, h, null(), null()) };
+        (!h.is_null()).then_some(h)
+    })
+}
+
 pub(crate) unsafe fn announce() {
     let msg = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
-    if HOST.get().is_null() || TAPPS.with_borrow(|t| t.is_empty()) {
+    if msg == 0 { return; }
+    let all = HOST.get().is_null() || TAPPS.with_borrow(|t| t.is_empty());
+    if all {
         PostMessageW(HWND_BROADCAST, msg, 0, 0); // handing back to Explorer, or starting fresh
     } else {
         EnumWindows(Some(ask_missing), msg as LPARAM);
+    }
+    for h in message_windows() {
+        if all {
+            PostMessageW(h, msg, 0, 0);
+        } else {
+            ask_missing(h, msg as LPARAM);
+        }
     }
 }
 
@@ -882,6 +900,18 @@ mod tests {
             assert_eq!(seen[1], (9, WM_RBUTTONUP as isize));
             assert_eq!(seen[2], (9, WM_CONTEXTMENU as isize));
             DestroyWindow(owner);
+        }
+    }
+
+    #[test]
+    fn finds_a_message_only_tray_owner_without_broadcasting() {
+        unsafe {
+            let owner = CreateWindowExW(0, wide("STATIC").as_ptr(), null(), 0,
+                0, 0, 0, 0, HWND_MESSAGE, null_mut(), GetModuleHandleW(null()), null());
+            assert!(!owner.is_null());
+            let found = message_windows().any(|h| h == owner);
+            DestroyWindow(owner);
+            assert!(found);
         }
     }
 
