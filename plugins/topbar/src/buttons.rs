@@ -399,11 +399,10 @@ pub(super) fn key_for_button(button: &Btn) -> Option<DragButton> {
     }
 }
 
+/// The pins' order after a drag, saved like the one Move left / right makes.
 pub(super) fn save_button_order() {
-    BUTTON_ORDER.with_borrow(|order| {
-        let pins = order.iter().filter_map(|key| match key { DragButton::Pin(path) => Some(std::path::Path::new(&wstr_of(path)).file_name().unwrap_or_default().to_string_lossy().into_owned()), _ => None }).collect::<Vec<_>>().join("\n");
-        let _ = std::fs::write(appdata_file("topbar-pin-order.txt"), pins);
-    });
+    let pins = BUTTON_ORDER.with_borrow(|order| order.iter().filter_map(|key| match key { DragButton::Pin(path) => Some(path.clone()), _ => None }).collect());
+    unsafe { write_pin_order(pins) };
 }
 
 pub(super) fn reorder_buttons(from: DragButton, to: DragButton) {
