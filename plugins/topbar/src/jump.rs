@@ -12,6 +12,7 @@ use windows::Win32::{
 };
 use windows::core::{GUID, Interface, PCWSTR};
 use windows_sys::Win32::UI::{Shell::ExtractIconExW, WindowsAndMessaging::HICON};
+use crate::wstr_of;
 
 #[derive(Clone)]
 pub struct Item {
@@ -169,10 +170,6 @@ fn parse(d: &[u8]) -> Option<Vec<Group>> {
     })
 }
 
-fn wstr(b: &[u16]) -> String {
-    String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())])
-}
-
 unsafe fn item(link: &IShellLinkW) -> Option<Item> {
     unsafe {
         let store = link.cast::<IPropertyStore>().ok();
@@ -196,22 +193,22 @@ unsafe fn item(link: &IShellLinkW) -> Option<Item> {
             let mut b = [0u16; 512];
             let src: Vec<u16> = title.encode_utf16().chain([0]).collect();
             if SHLoadIndirectString(PCWSTR(src.as_ptr()), &mut b, None).is_ok() {
-                title = wstr(&b);
+                title = wstr_of(&b);
             }
         }
         let mut p = [0u16; 1024];
         let _ = link.GetPath(&mut p, std::ptr::null_mut(), 0);
-        let target = wstr(&p);
+        let target = wstr_of(&p);
         let mut a = vec![0u16; 8192];
         let _ = link.GetArguments(&mut a);
-        let args = wstr(&a);
+        let args = wstr_of(&a);
         if title.trim().is_empty() || target.is_empty() {
             return None;
         }
         let mut ip = [0u16; 1024];
         let mut idx = 0;
         let _ = link.GetIconLocation(&mut ip, &mut idx);
-        let ipath = expand(&wstr(&ip));
+        let ipath = expand(&wstr_of(&ip));
         let icon = if ipath.is_empty() { icon(&target, 0) } else { icon(&ipath, idx) };
         Some(Item { title, target, args, icon })
     }

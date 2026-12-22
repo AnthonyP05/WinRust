@@ -162,7 +162,7 @@ pub(super) fn read_bt() -> BtSnapshot {
         let find = BluetoothFindFirstDevice(&params, &mut info);
         if !find.is_null() {
             loop {
-                let name = wstr(&info.szName);
+                let name = wstr_of(&info.szName);
                 let mac = format_mac(info.Address.Anonymous.ullLong);
                 if !name.trim().is_empty() && seen.insert(mac.clone()) {
                     let connected = bt_dev_connected(info.fConnected != 0, &mac, &name, &active_audio);

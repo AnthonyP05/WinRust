@@ -1056,7 +1056,7 @@ unsafe fn paint_open_group(dc: HDC, w: i32, h: i32, apps: &[AppEntry], card: u32
     let drag_on = active_drag.is_some();
     let now = std::time::Instant::now();
     let raw_t = (now.saturating_duration_since(og.t0).as_secs_f32() * 1000.0 / GROUP_ANIM_MS).clamp(0.0, 1.0);
-    let p = ease_out_cubic(raw_t);
+    let p = crate::clip::ease_out_cubic(raw_t);
     if raw_t < 1.0 {
         BUSY.set(true);
     }

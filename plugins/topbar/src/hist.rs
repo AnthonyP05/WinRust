@@ -14,6 +14,7 @@ use windows_sys::Win32::{
     System::{DataExchange::*, LibraryLoader::GetModuleHandleW, Memory::*},
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
+use crate::{clamp_to_work, pt_in_rect};
 
 const MAX: usize = 25;
 const CF_DIB: u32 = 8;
@@ -421,15 +422,6 @@ fn fit_image(w: i32, h: i32, max_w: i32, max_h: i32) -> (i32, i32) {
     (((w as f32 * s).round() as i32).max(1), ((h as f32 * s).round() as i32).max(1))
 }
 
-/// Clamps a `(w, h)` popup into the monitor's work area `work` with an 8px margin.
-fn clamp_to_work(x: i32, y: i32, w: i32, h: i32, work: RECT) -> (i32, i32) {
-    let min_x = work.left + 8;
-    let max_x = (work.right - w - 8).max(min_x);
-    let min_y = work.top + 8;
-    let max_y = (work.bottom - h - 8).max(min_y);
-    (x.clamp(min_x, max_x), y.clamp(min_y, max_y))
-}
-
 /// Logical height of all cards stacked, and panel logical height.
 fn content_and_panel_h(v: &[Entry]) -> (i32, i32) {
     if v.is_empty() {
@@ -448,10 +440,6 @@ fn max_scroll(v: &[Entry], panel_h: i32) -> i32 {
 
 fn rc(l: i32, t: i32, r: i32, b: i32) -> RECT {
     RECT { left: crate::sc(l), top: crate::sc(t), right: crate::sc(r), bottom: crate::sc(b) }
-}
-
-fn pt_in(r: RECT, x: i32, y: i32) -> bool {
-    x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
 fn close_btn_rect() -> RECT {
@@ -487,10 +475,10 @@ fn card_rects(top: i32, bottom: i32, scroll: i32) -> (RECT, RECT, RECT) {
 }
 
 fn hit_test(v: &[Entry], scroll: i32, panel_h: i32, x: i32, y: i32) -> Option<Hit> {
-    if pt_in(close_btn_rect(), x, y) {
+    if pt_in_rect(close_btn_rect(), x, y) {
         return Some(Hit::Close);
     }
-    if v.iter().any(|e| !e.pinned) && pt_in(clear_btn_rect(), x, y) {
+    if v.iter().any(|e| !e.pinned) && pt_in_rect(clear_btn_rect(), x, y) {
         return Some(Hit::Clear);
     }
     let view_top = crate::sc(HEAD_H);
@@ -503,13 +491,13 @@ fn hit_test(v: &[Entry], scroll: i32, panel_h: i32, x: i32, y: i32) -> Option<Hi
         if card.bottom <= view_top || card.top >= view_bot {
             continue;
         }
-        if pt_in(rem, x, y) {
+        if pt_in_rect(rem, x, y) {
             return Some(Hit::Remove(i));
         }
-        if pt_in(pin, x, y) {
+        if pt_in_rect(pin, x, y) {
             return Some(Hit::Pin(i));
         }
-        if pt_in(card, x, y) {
+        if pt_in_rect(card, x, y) {
             return Some(Hit::Card(i));
         }
     }

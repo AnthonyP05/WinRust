@@ -641,9 +641,8 @@ unsafe fn notice_icon(dc: HDC, i: NoticeIcon, r: RECT, c: u32) {
                 GdipAddPathEllipse(path, o.0 + 8.5 * k, o.1 + 9.5 * k, 7.0 * k, 7.0 * k); // the lens
             }
         }
-        let argb = 0xFF00_0000 | (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255); // COLORREF -> ARGB
         let mut pen: *mut GpPen = null_mut();
-        GdipCreatePen1(argb, (2.2 * k).max(1.0), UnitPixel, &mut pen);
+        GdipCreatePen1(argb(c, 255), (2.2 * k).max(1.0), UnitPixel, &mut pen);
         if !pen.is_null() {
             GdipSetPenStartCap(pen, LineCapRound);
             GdipSetPenEndCap(pen, LineCapRound);

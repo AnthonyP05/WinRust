@@ -12,6 +12,25 @@ pub(super) fn key_line(k: &(String, String)) -> String {
     format!("{}|{}", k.0, k.1)
 }
 
+/// A pin's line in the saved order: its key (target and arguments) when it has one, else its .lnk file name - so a
+/// shortcut Windows renames, recreates or duplicates keeps its place after a restart.
+pub(super) fn order_line(key: &(String, String), file: &str) -> String {
+    if key.0.is_empty() { file.to_string() } else { key_line(key) }
+}
+
+/// Where a pin sits in the user's order (its lines in lower case): by its key first (a shortcut Windows renamed,
+/// recreated or duplicated keeps its place after a restart), then by its file name (the format older versions wrote),
+/// else after everything listed.
+fn order_rank(order: &[String], key: &(String, String), file: &str) -> usize {
+    if !key.0.is_empty() {
+        if let Some(i) = order.iter().position(|l| l.eq_ignore_ascii_case(&key_line(key))) {
+            return i;
+        }
+    }
+    let file = file.to_lowercase(); // not only ASCII: a shortcut can be called "Проводник.lnk"
+    order.iter().position(|l| *l == file).unwrap_or(usize::MAX)
+}
+
 /// The bar runs elevated and the folders under %APPDATA% are the user's to change: it deletes there only when no part
 /// of the path below %APPDATA% is a junction or a symlink.
 fn real_dir(dir: &std::path::Path) -> bool {
@@ -95,7 +114,7 @@ pub(super) unsafe fn taskband_links() -> Vec<((String, String), PathBuf)> {
 pub(super) unsafe fn load_pins() {
     let Some(appdata) = std::env::var_os("APPDATA") else { return };
     let replacement = i18n::replacement_file_manager();
-    file_manager::INSTALLED.set(replacement.clone());
+    file_manager::set_replacement(replacement.clone());
     PINS.with_borrow_mut(|pins| pins.drain(..).for_each(|p| { DestroyIcon(p.icon); }));
     let dir = PathBuf::from(appdata).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
     let mut files: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"))).collect();
@@ -119,11 +138,12 @@ pub(super) unsafe fn load_pins() {
             files.push(f.clone());
         }
     }
-    let at: HashMap<PathBuf, usize> = files.iter().cloned().zip(&keys).map(|(f, k)| (f, fav.iter().position(|(fk, _)| fk == k).unwrap_or(usize::MAX))).collect();
-    files.sort_by_key(|f| at[f]); // stable: pins the taskbar does not list keep the most-used order, after the listed ones
-    // an order the user set (Move left / right) wins; pins not in it keep the order above, after the listed ones
+    // each key means loading the shortcut: kept, not read again for every comparison of the sort below
+    let at: HashMap<PathBuf, (usize, (String, String))> = files.iter().cloned().zip(keys).map(|(f, k)| (f, (fav.iter().position(|(fk, _)| *fk == k).unwrap_or(usize::MAX), k))).collect();
+    files.sort_by_key(|f| at[f].0); // stable: pins the taskbar does not list keep the most-used order, after the listed ones
+    // an order the user set (a drag, Move left / right) wins; pins not in it keep the order above, after the listed ones
     let order: Vec<String> = std::fs::read_to_string(pin_order_file()).unwrap_or_default().lines().map(|l| l.to_lowercase()).collect();
-    files.sort_by_key(|f| order.iter().position(|n| *n == f.file_name().unwrap_or_default().to_string_lossy().to_lowercase()).unwrap_or(usize::MAX));
+    files.sort_by_key(|f| order_rank(&order, &at[f].1, &f.file_name().unwrap_or_default().to_string_lossy()));
     let suppressed = std::fs::read_to_string(unpinned_file()).unwrap_or_default().lines().any(|s| s == file_manager::UNPINNED);
     PINS.set(load_pin_files(files, replacement.as_deref(), suppressed));
     // topbar-taskband\pins.log: one line per pin, problems marked, so a blank icon or a dead pin shows up without looking at the bar
@@ -380,4 +400,33 @@ pub(super) unsafe fn drop_files(hwnd: HWND, h: i32, files: Vec<String>) {
         refresh_buttons();
     }
     InvalidateRect(hwnd, null(), 0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{order_line, order_rank};
+
+    #[test]
+    fn a_renamed_shortcut_keeps_its_place() {
+        let order = vec![r"c:\apps\chrome.exe|".to_string(), "opencode.lnk".to_string()];
+        // the key matches even when the .lnk is now called "Chrome (2).lnk"
+        assert_eq!(order_rank(&order, &(r"c:\apps\chrome.exe".into(), String::new()), "Chrome (2).lnk"), 0);
+        // the old file-name format still works
+        assert_eq!(order_rank(&order, &(r"c:\apps\oc.exe".into(), String::new()), "OpenCode.lnk"), 1);
+        // unlisted pins go after the listed ones
+        assert_eq!(order_rank(&order, &(r"c:\apps\x.exe".into(), String::new()), "x.lnk"), usize::MAX);
+    }
+
+    #[test]
+    fn a_saved_order_is_read_back_after_the_shortcuts_change_names() {
+        let key = |target: &str, args: &str| (target.to_string(), args.to_string());
+        let (work, home, store, bare) = (key(r"c:\apps\brave.exe", "--profile=work"), key(r"c:\apps\brave.exe", ""), key("aumid:app!id", ""), key("", ""));
+        let saved = [(&work, "Brave.lnk"), (&store, "Store.lnk"), (&bare, "Проводник.lnk"), (&home, "Brave (2).lnk")];
+        let order: Vec<String> = saved.iter().map(|(k, f)| order_line(k, f).to_lowercase()).collect(); // as load_pins reads the file
+        // the two Brave shortcuts swapped names: each stays where its own profile was put
+        assert_eq!(order_rank(&order, &work, "Brave (2).lnk"), 0);
+        assert_eq!(order_rank(&order, &store, "Renamed.lnk"), 1);
+        assert_eq!(order_rank(&order, &bare, "Проводник.lnk"), 2); // no key: found by its file name
+        assert_eq!(order_rank(&order, &home, "Brave.lnk"), 3);
+    }
 }

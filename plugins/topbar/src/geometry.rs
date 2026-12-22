@@ -3,6 +3,25 @@
 
 use super::*;
 
+/// The point is inside `r` (its right and bottom edges are not).
+pub(super) fn pt_in_rect(r: RECT, x: i32, y: i32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+/// `[left, top, right, bottom]`, the form the pure modules calculate with.
+pub(super) fn rect_to_arr(r: RECT) -> [i32; 4] {
+    [r.left, r.top, r.right, r.bottom]
+}
+
+/// Clamps a `(w, h)` popup into the monitor's work area `work` with an 8px margin.
+pub(super) fn clamp_to_work(x: i32, y: i32, w: i32, h: i32, work: RECT) -> (i32, i32) {
+    let min_x = work.left + 8;
+    let max_x = (work.right - w - 8).max(min_x);
+    let min_y = work.top + 8;
+    let max_y = (work.bottom - h - 8).max(min_y);
+    (x.clamp(min_x, max_x), y.clamp(min_y, max_y))
+}
+
 /// A corner radius in logical px, 0 in the square styles.
 pub(super) fn rr(v: i32) -> i32 {
     if style().square() { 0 } else { sc(v) }
@@ -37,7 +56,7 @@ pub(super) fn dock() -> bool {
 pub(super) fn mac() -> bool {
     style() == Style::Mac
 }
-/// The macOS dock: a glass shelf as wide as its icons, magnifying under the pointer.
+/// The macOS dock: a glass shelf as wide as its icons.
 pub(super) fn mac_dock() -> bool {
     mac() && dock()
 }
@@ -193,10 +212,15 @@ pub(super) unsafe fn text_size(dc: HDC, f: HFONT, s: &str) -> (i32, i32) {
 /// The clock cell: the wider of the time and the date in the bar's own fonts (the ones it paints them with), with the
 /// same air on both sides, so a narrow clock ("9:05") and a wide date sit the same in it.
 pub(super) fn clock_w() -> i32 {
+    clock_width_for(mac_dock())
+}
+
+// Secondary bars always paint the two-line clock, even if the primary uses the dock.
+pub(super) fn clock_width_for(dock: bool) -> i32 {
     unsafe {
         let [f_txt, f_small, _, f_bold] = bar_fonts();
         let dc = CreateCompatibleDC(null_mut());
-        if mac_dock() {
+        if dock {
             let w = text_size(dc, f_txt, &mac::clock_line()).0 + 2 * sc(10);
             DeleteDC(dc);
             return w;

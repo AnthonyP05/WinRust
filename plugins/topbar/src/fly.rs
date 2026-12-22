@@ -94,7 +94,8 @@ enum Act {
 }
 
 struct Net {
-    ssid: String,
+    ssid: String, // the label shown: unique per SSID, see ssid_label
+    raw: Vec<u8>, // the SSID bytes themselves: identity, and what a new profile's SSID block needs
     q: i32,
     secure: bool,
     profile: Option<String>,
@@ -111,6 +112,7 @@ fn disconnect_target(nets: &[Net], i: usize) -> Option<windows_sys::core::GUID> 
 
 struct Conn {
     ssid: String,
+    raw: Vec<u8>,
     auth: i32,
     q: i32,
     rx: u32, // Mbps
@@ -319,10 +321,6 @@ fn flip_layout(q: &str) -> String {
 // ---------- apps pinned to the Start panel (empty at first; added from right-click menus) ----------
 
 static PIN_LAYOUT: Mutex<crate::start_pins::PinLayout> = Mutex::new(crate::start_pins::PinLayout { items: Vec::new() });
-
-fn wstr(w: &[u16]) -> String {
-    String::from_utf16_lossy(&w[..w.iter().position(|&c| c == 0).unwrap_or(w.len())])
-}
 
 pub fn is_open(k: Kind) -> bool {
     FLY.get() == Some(k)
@@ -928,13 +926,14 @@ fn map_coord(v: i32, from_lo: i32, from_hi: i32, to_lo: i32, to_hi: i32) -> i32 
 
 /// Runs `f` in PER_MONITOR_AWARE_V2 at the main bar monitor's live DPI, passing its real physical rect and `barmon::rect()`.
 unsafe fn at_main_bar<R>(f: impl FnOnce([i32; 4], [i32; 4]) -> R) -> R {
-    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint, MonitorFromWindow};
+    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext};
     let sys_mon = crate::barmon::rect();
     let bar_hw = crate::BAR.load(Relaxed) as HWND;
     let ctx = SetThreadDpiAwarenessContext(-4isize as _); // PER_MONITOR_AWARE_V2
+    // not MonitorFromWindow(bar): an auto-hidden bar waits past its monitor's edge, which may be on another monitor
     let hmon = if !bar_hw.is_null() && IsWindow(bar_hw) != 0 {
-        MonitorFromWindow(bar_hw, MONITOR_DEFAULTTONEAREST)
+        crate::barmon::hmon()
     } else {
         MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
     };
@@ -1614,7 +1613,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 start_connecting(&ssid);
             } else if !secure {
                 NETS.with_borrow(|l| wifi_join(&l[i], ""));
-            } else if matches!(auth, 4 | 7 | 8 | 9) {
+            } else if matches!(auth, 4 | 7 | 9) {
                 PASS.set(Some((i, String::new())));
             } else {
                 open(&wide("ms-settings:network-wifi"));
@@ -2248,6 +2247,20 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                         run_act(enter_target(hw), zeroed(), 0);
                         return 0;
                     }
+                } else if c == 22 {
+                    // Ctrl+V: the search field is owner-drawn, so no EDIT control ever receives WM_PASTE
+                    let mut clip = None;
+                    for _ in 0..3 {
+                        clip = unsafe { crate::hist::get_text_capped(hw, 256) };
+                        if clip.is_some() { break }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    if let Some(clip) = clip {
+                        if ime::query_paste(&clip) {
+                            CHOSEN.set(false);
+                            query_changed(hw);
+                        }
+                    }
                 } else {
                     if ime::query_char(c) {
                         CHOSEN.set(false);
@@ -2681,7 +2694,7 @@ mod disconnect_tests {
     use super::*;
 
     fn net(ssid: &str, connected: bool, g: u128) -> Net {
-        Net { ssid: ssid.into(), q: 3, secure: true, profile: Some(ssid.into()), connected, auth: 8, g: windows_sys::core::GUID::from_u128(g) }
+        Net { ssid: ssid.into(), raw: ssid.as_bytes().to_vec(), q: 3, secure: true, profile: Some(ssid.into()), connected, auth: 8, g: windows_sys::core::GUID::from_u128(g) }
     }
 
     #[test]

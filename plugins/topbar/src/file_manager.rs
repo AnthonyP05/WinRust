@@ -7,12 +7,15 @@ pub(super) const NAME: &str = "Rust Explorer";
 pub(super) const UNPINNED: &str = "winrust:file-manager|";
 const EXPLORER_AUMID: &str = "microsoft.windows.explorer";
 
-thread_local! {
-    pub(super) static INSTALLED: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
-}
+// Process-wide: the low-level keyboard hook runs on its own thread and decides there whether default Win+E is ours (#1084).
+static INSTALLED: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
 
 pub(super) fn replacement() -> Option<PathBuf> {
-    INSTALLED.with_borrow(Clone::clone)
+    INSTALLED.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+pub(super) fn set_replacement(exe: Option<PathBuf>) {
+    *INSTALLED.write().unwrap_or_else(|e| e.into_inner()) = exe;
 }
 
 fn default_rust_link(exe: &str, installed: &std::path::Path) -> bool {
@@ -80,6 +83,17 @@ mod tests {
         sl.SetArguments(PCWSTR(wide(args).as_ptr())).unwrap();
         sl.cast::<IPersistFile>().unwrap().Save(PCWSTR(wide(&file.to_string_lossy()).as_ptr()), true).unwrap();
         file
+    }
+
+    #[test]
+    fn replacement_is_visible_from_the_hook_thread() {
+        // kb_hook (WH_KEYBOARD_LL) runs on its own thread: what load_pins sets on the UI thread must be process-wide
+        let prev = replacement();
+        let exe = Some(PathBuf::from(r"C:\Program Files\rust-explorer\rust-explorer.exe"));
+        set_replacement(exe.clone());
+        let seen = std::thread::spawn(replacement).join().unwrap();
+        set_replacement(prev);
+        assert_eq!(seen, exe);
     }
 
     #[test]

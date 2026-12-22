@@ -17,14 +17,7 @@ pub(super) unsafe fn exe_of(h: HWND) -> String {
     if let Some(e) = EXE_CACHE.with_borrow(|c| c.get(&(h as usize)).filter(|(p, e)| *p == pid && !e.is_empty()).map(|(_, e)| e.clone())) {
         return e;
     }
-    let p = OpenProcess(0x1000, 0, pid); // PROCESS_QUERY_LIMITED_INFORMATION
-    if p.is_null() {
-        return String::new();
-    }
-    let (mut b, mut n) = ([0u16; 520], 520u32);
-    let ok = QueryFullProcessImageNameW(p, 0, b.as_mut_ptr(), &mut n);
-    CloseHandle(p);
-    let exe = if ok == 0 { String::new() } else { String::from_utf16_lossy(&b[..n as usize]).to_lowercase() };
+    let exe = exe_raw(h).to_lowercase();
     EXE_CACHE.with_borrow_mut(|c| {
         if c.len() > 512 {
             c.clear(); // closed windows never leave on their own
@@ -38,25 +31,24 @@ pub(super) unsafe fn exe_of(h: HWND) -> String {
 pub(super) unsafe fn exe_raw(h: HWND) -> String {
     let mut pid = 0u32;
     GetWindowThreadProcessId(h, &mut pid);
-    let p = OpenProcess(0x1000, 0, pid); // PROCESS_QUERY_LIMITED_INFORMATION
-    if p.is_null() {
-        return String::new();
-    }
-    let (mut b, mut n) = ([0u16; 520], 520u32);
-    let ok = QueryFullProcessImageNameW(p, 0, b.as_mut_ptr(), &mut n);
-    CloseHandle(p);
-    if ok == 0 { String::new() } else { String::from_utf16_lossy(&b[..n as usize]) }
+    winrust_common::proc::exe_path(pid).unwrap_or_default()
 }
 
 pub(super) unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> i32 {
+    if IsWindowVisible(h) == 0 {
+        return 1; // most top-level windows: asked first, the rest below (DWM above all) costs more
+    }
     let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+    if !app_style(ex) || !winrust_common::window_list::owner_allows(!GetWindow(h, GW_OWNER).is_null(), ex) || !winrust_common::window_list::listed(GetWindowTextLengthW(h) > 0, ex, GetWindowLongW(h, GWL_STYLE) as u32) {
+        return 1;
+    }
     let mut cloaked = 0u32; // UWP windows that are suspended / on another desktop are visible but cloaked
     DwmGetWindowAttribute(h, 14, &mut cloaked as *mut _ as *mut _, 4);
     let mut cls = [0u16; 32];
     let n = GetClassNameW(h, cls.as_mut_ptr(), 32) as usize;
     let ours = String::from_utf16_lossy(&cls[..n]) == "topbar";
     let skipped = SKIP.with_borrow(|s| s.contains(&h));
-    if IsWindowVisible(h) != 0 && winrust_common::window_list::owner_allows(!GetWindow(h, GW_OWNER).is_null(), ex) && cloaked == 0 && !ours && winrust_common::window_list::listed(GetWindowTextLengthW(h) > 0, ex, GetWindowLongW(h, GWL_STYLE) as u32) && app_style(ex) && !skipped {
+    if cloaked == 0 && !ours && !skipped {
         (*(lp as *mut Vec<HWND>)).push(h);
     }
     1
@@ -758,10 +750,18 @@ pub(super) fn pin_order_file() -> PathBuf {
     appdata_file("topbar-pin-order.txt")
 }
 
-/// The pins' current order, as the .lnk file names, one per line.
+/// The pins' current order, after Move left / right.
 pub(super) unsafe fn save_pin_order() {
-    let text: String = PINS.with_borrow(|p| p.iter().map(|x| format!("{}
-", std::path::Path::new(&wstr_of(&x.lnk)).file_name().unwrap_or_default().to_string_lossy())).collect());
+    write_pin_order(PINS.with_borrow(|p| p.iter().map(|x| x.lnk.clone()).collect()));
+}
+
+/// Saves these shortcuts as the pins' order, one line each (`order_line`). Takes copies: nothing of the bar's is borrowed
+/// while the shell reads the shortcuts.
+pub(super) unsafe fn write_pin_order(lnks: Vec<Vec<u16>>) {
+    let text: String = lnks.iter().map(|lnk| {
+        let file = std::path::Path::new(&wstr_of(lnk)).file_name().unwrap_or_default().to_string_lossy().into_owned();
+        crate::pins::order_line(&pin_key(lnk), &file) + "\n"
+    }).collect();
     let _ = std::fs::write(pin_order_file(), text);
 }
 
@@ -776,35 +776,30 @@ pub(super) unsafe fn pin_key(lnk: &[u16]) -> (String, String) {
     (if id.is_empty() { id } else { format!("aumid:{id}") }, String::new())
 }
 
+/// A text property of a shortcut's or a window's property store (PKEY_AppUserModel_*: 3 icon, 4 name, 5 app id).
+unsafe fn text_prop(ps: &windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore, pid: u32) -> Option<String> {
+    use windows::{core::GUID, Win32::{Foundation::PROPERTYKEY, System::Com::{CoTaskMemFree, StructuredStorage::PropVariantToStringAlloc}}};
+    let key = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid };
+    let p = PropVariantToStringAlloc(&ps.GetValue(&key).ok()?).ok()?;
+    let s = p.to_string().ok();
+    CoTaskMemFree(Some(p.0 as *const _));
+    s
+}
+
 /// The AppUserModelID a shortcut carries (Store and web app pins), "" if none.
 pub(super) unsafe fn lnk_aumid(lnk: &[u16]) -> String {
-    use windows::{core::GUID, Win32::{Foundation::PROPERTYKEY, System::Com::{CoTaskMemFree, StructuredStorage::PropVariantToStringAlloc}, UI::Shell::PropertiesSystem::IPropertyStore}};
     (|| -> Option<String> {
         let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         sl.cast::<IPersistFile>().ok()?.Load(PCWSTR(lnk.as_ptr()), STGM(0)).ok()?;
-        let ps: IPropertyStore = sl.cast().ok()?;
-        let key = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 }; // PKEY_AppUserModel_ID
-        let v = ps.GetValue(&key).ok()?;
-        let p = PropVariantToStringAlloc(&v).ok()?;
-        let s = p.to_string().ok();
-        CoTaskMemFree(Some(p.0 as *const _));
-        s
+        text_prop(&sl.cast().ok()?, 5)
     })()
     .unwrap_or_default()
 }
 
-/// A text property of a window's property store (PKEY_AppUserModel_*: 3 icon, 4 name, 5 app id), "" if none.
+/// A text property of a window's property store, "" if none.
 unsafe fn win_text_prop(h: HWND, pid: u32) -> String {
-    use windows::{core::GUID, Win32::{Foundation::{HWND as WHWND, PROPERTYKEY}, System::Com::{CoTaskMemFree, StructuredStorage::PropVariantToStringAlloc}, UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow}}};
-    (|| -> Option<String> {
-        let ps: IPropertyStore = SHGetPropertyStoreForWindow(WHWND(h)).ok()?;
-        let key = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid };
-        let p = PropVariantToStringAlloc(&ps.GetValue(&key).ok()?).ok()?;
-        let s = p.to_string().ok();
-        CoTaskMemFree(Some(p.0 as *const _));
-        s
-    })()
-    .unwrap_or_default()
+    use windows::Win32::{Foundation::HWND as WHWND, UI::Shell::PropertiesSystem::SHGetPropertyStoreForWindow};
+    SHGetPropertyStoreForWindow(WHWND(h)).ok().and_then(|ps| text_prop(&ps, pid)).unwrap_or_default()
 }
 
 /// The icon resource ("file,index") a window names in PKEY_AppUserModel_RelaunchIconResource, "" if none.

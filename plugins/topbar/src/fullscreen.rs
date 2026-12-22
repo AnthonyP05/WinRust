@@ -308,7 +308,7 @@ pub(super) unsafe fn fs_update(hwnd: HWND) {
     let hides = mac_cov || match i18n::style::autohide_mode() {
         i18n::style::AutoHide::Always => true,
         i18n::style::AutoHide::Smart => !fly::any_open() && front_covers(hwnd, bar_area()),
-        i18n::style::AutoHide::Off => dock_covered(),
+        i18n::style::AutoHide::Off => false,
     };
     if fs || !hides || fly::any_open() || over || tray_in_use() {
         DESK_T.set(now);
@@ -359,24 +359,6 @@ pub(super) unsafe fn fs_update(hwnd: HWND) {
             KillTimer(hwnd, 3);
         }
     }
-}
-
-/// The dock is in the way of the window in front (one dragged down under it): it hides like over the
-/// desktop and comes back when the pointer touches the bottom edge.
-pub(super) unsafe fn dock_covered() -> bool {
-    if !dock() || mac_dock() {
-        return false;
-    }
-    let fg = GetForegroundWindow();
-    // a maximized window never hides the dock (it could stay gone until the window was restored)
-    if fg.is_null() || IsIconic(fg) != 0 || IsZoomed(fg) != 0 || fg == BAR.load(Relaxed) as HWND || fly::any_open() {
-        return false;
-    }
-    let mut r: RECT = zeroed();
-    GetWindowRect(fg, &mut r);
-    let (x, w) = bar_x_w();
-    let top = crate::barmon::top() + crate::barmon::height() - bar_h() - dock_gap();
-    r.bottom > top && r.right > x && r.left < x + w
 }
 
 /// A bar that should be on screen but is hidden or off its edge (a late display change at boot) is put back (#287).

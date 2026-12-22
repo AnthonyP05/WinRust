@@ -3,8 +3,7 @@
 
 use super::*;
 
-/// Starts the disk cleaner (rs-du, installed next to the task manager) elevated: it reads the raw volume.
-/// Right-click menu of an app button, like the Windows taskbar's jump list: pin / unpin, close, end process.
+/// The text of a UTF-16 buffer up to its NUL (`wide` the other way).
 pub(super) fn wstr_of(w: &[u16]) -> String {
     String::from_utf16_lossy(&w[..w.iter().position(|&c| c == 0).unwrap_or(w.len())])
 }

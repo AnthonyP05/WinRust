@@ -107,14 +107,10 @@ static PROBE_YES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 static PROBE_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // the hint is dark: go and ask
 static PROBE_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn unix_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
-
 /// Online also when our own probe reached the internet recently: the hint may be wrong, the sockets are not.
 fn probe_online() -> bool {
     let yes = PROBE_YES.load(Relaxed);
-    yes != 0 && unix_ms().saturating_sub(yes) < 45_000 // outlasts the 30 s probe cadence, and keeps a brief blip from flipping the icon
+    yes != 0 && quick::wall_ms().saturating_sub(yes) < 45_000 // outlasts the 30 s probe cadence, and keeps a brief blip from flipping the icon
 }
 
 /// One non-blocking TCP connect to a public anycast address: it succeeds wherever any traffic leaves the
@@ -178,7 +174,7 @@ fn start_probe() {
                 continue;
             }
             if unsafe { probe_once() } {
-                PROBE_YES.store(unix_ms(), Relaxed);
+                PROBE_YES.store(quick::wall_ms(), Relaxed);
             }
             wait = match wait {
                 2 => 15,  // first verdict is in: settle toward a 30 s cadence
@@ -274,7 +270,7 @@ pub(crate) unsafe fn wifi_glyph(dc: HDC, cx: i32, cy: i32, s: i32, lit: i32, on:
         return;
     }
     GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-    let argb = |c: u32| 0xFF00_0000 | (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255);
+    let argb = |c: u32| argb(c, 255);
     let pen = |c: u32, w: f32| {
         let mut p: *mut GpPen = null_mut();
         GdipCreatePen1(argb(c), w, UnitPixel, &mut p);
@@ -327,7 +323,7 @@ pub(crate) unsafe fn chevron(dc: HDC, cx: i32, cy: i32, s: i32, deg: f32, c: u32
     }
     GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
     let mut p: *mut GpPen = null_mut();
-    GdipCreatePen1(0xFF00_0000 | (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255), (s as f32 * 0.32).max(1.4), UnitPixel, &mut p);
+    GdipCreatePen1(argb(c, 255), (s as f32 * 0.32).max(1.4), UnitPixel, &mut p);
     GdipSetPenStartCap(p, LineCapRound);
     GdipSetPenEndCap(p, LineCapRound);
     let (sn, cs) = deg.to_radians().sin_cos();

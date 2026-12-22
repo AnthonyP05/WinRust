@@ -302,7 +302,7 @@ fn safe_admin_target(path: &str) -> Option<(Vec<u16>, String)> {
 /// The same menu for the app `ai` of APPS: a row of the list, or a tile of the favourites over it (macOS style).
 pub(super) unsafe fn app_menu_of(hw: HWND, ai: usize, x: i32, y: i32) {
     let Some(lnk) = lock_apps().get(ai).map(|a| a.path.clone()) else { return };
-    let path = wstr(&lnk);
+    let path = wstr_of(&lnk);
     if path.starts_with(GROUP) {
         return;
     }

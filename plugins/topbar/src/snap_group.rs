@@ -20,10 +20,6 @@ thread_local! {
     static SNAP_GROUPS: RefCell<Vec<SnapGroup>> = const { RefCell::new(Vec::new()) };
 }
 
-fn rect_to_arr(r: RECT) -> [i32; 4] {
-    [r.left, r.top, r.right, r.bottom]
-}
-
 fn arr_to_rect(a: [i32; 4]) -> RECT {
     RECT { left: a[0], top: a[1], right: a[2], bottom: a[3] }
 }

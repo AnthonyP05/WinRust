@@ -54,17 +54,11 @@ pub(super) unsafe fn fill_outline_alpha(dc: HDC, rc: RECT, fill_argb: u32, strok
     }
     GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
     GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
-    let (x, y, d) = (rc.left as f32, rc.top as f32, (rad as f32).min(w).min(h).max(1.0));
-    let mut path: *mut GpPath = null_mut();
-    if GdipCreatePath(FillModeAlternate, &mut path) != 0 || path.is_null() {
+    let path = gp_round_path(rc.left as f32, rc.top as f32, w, h, (rad as f32).min(w).min(h).max(1.0));
+    if path.is_null() {
         GdipDeleteGraphics(g);
         return;
     }
-    GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
-    GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
-    GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
-    GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
-    GdipClosePathFigure(path);
     if fill_argb != 0 {
         let mut br: *mut GpSolidFill = null_mut();
         if GdipCreateSolidFill(fill_argb, &mut br) == 0 && !br.is_null() {

@@ -28,6 +28,21 @@ pub(super) fn phy_name(t: i32) -> &'static str {
     }
 }
 
+/// Hex of an SSID's bytes, as a WLAN profile's `<SSID><hex>` wants it.
+fn ssid_hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02X}")).collect()
+}
+
+/// The row label and profile key of an SSID. Plain UTF-8 normally; an SSID that is not valid UTF-8 carries its bytes
+/// in brackets, so two different networks that both decode to the same replacement character never share one row or
+/// one profile name (#1338).
+fn ssid_label(b: &[u8]) -> String {
+    match std::str::from_utf8(b) {
+        Ok(s) => s.to_string(),
+        Err(_) => format!("{} [{}]", String::from_utf8_lossy(b), ssid_hex(b)),
+    }
+}
+
 /// The built-in panel through the video driver (`\\.\LCD`, what Windows' own slider talks to): needs no admin rights and no
 /// PowerShell. IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS 0x230498 answers (policy, AC %, DC %); IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS
 /// 0x23049C takes the same three bytes (policy 3: both). No panel (a desktop PC) = the open fails.
@@ -62,11 +77,7 @@ pub(crate) fn brightness_fast() -> Option<i32> {
 }
 
 pub(super) fn read_brightness() -> i32 {
-    let ac = unsafe {
-        let mut s: windows_sys::Win32::System::Power::SYSTEM_POWER_STATUS = zeroed();
-        windows_sys::Win32::System::Power::GetSystemPowerStatus(&mut s) != 0 && s.ACLineStatus == 1
-    };
-    lcd_io(0x23_0498, None).map(|b| if ac { b[1] } else { b[2] } as i32).filter(|v| *v <= 100).or_else(|| {
+    brightness_fast().or_else(|| {
         // no answer from the driver: WMI (some panels only show up there)
         crate::wmi::int(r"root\WMI", "SELECT CurrentBrightness FROM WmiMonitorBrightness", "CurrentBrightness")
     }).unwrap_or(-1)
@@ -120,12 +131,13 @@ pub(super) unsafe fn read_one(h: HANDLE, g: &windows_sys::core::GUID) -> (Vec<Ne
             let l = &*list;
             for i in 0..l.dwNumberOfItems as usize {
                 let n = &*l.Network.as_ptr().add(i);
-                let ssid = String::from_utf8_lossy(&n.dot11Ssid.ucSSID[..n.dot11Ssid.uSSIDLength as usize]).to_string();
+                let raw = n.dot11Ssid.ucSSID[..n.dot11Ssid.uSSIDLength as usize].to_vec();
+                let ssid = ssid_label(&raw);
                 if ssid.is_empty() {
                     continue;
                 }
                 let pn = String::from_utf16_lossy(&n.strProfileName[..n.strProfileName.iter().position(|&c| c == 0).unwrap_or(0)]);
-                let net = Net { ssid, q: n.wlanSignalQuality as i32, secure: n.bSecurityEnabled != 0, profile: (n.dwFlags & 2 != 0 && !pn.is_empty()).then_some(pn), connected: n.dwFlags & 1 != 0, auth: n.dot11DefaultAuthAlgorithm as i32, g: *g };
+                let net = Net { ssid, raw, q: n.wlanSignalQuality as i32, secure: n.bSecurityEnabled != 0, profile: (n.dwFlags & 2 != 0 && !pn.is_empty()).then_some(pn), connected: n.dwFlags & 1 != 0, auth: n.dot11DefaultAuthAlgorithm as i32, g: *g };
                 match out.iter_mut().find(|o| o.ssid == net.ssid) {
                     Some(o) if o.q < net.q => *o = net,
                     Some(_) => {}
@@ -139,8 +151,9 @@ pub(super) unsafe fn read_one(h: HANDLE, g: &windows_sys::core::GUID) -> (Vec<Ne
         let conn = (WlanQueryInterface(h, g, wlan_intf_opcode_current_connection, null(), &mut size, &mut data, null_mut()) == 0).then(|| {
             let at = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
             let a = &at.wlanAssociationAttributes;
-            let ssid = String::from_utf8_lossy(&a.dot11Ssid.ucSSID[..a.dot11Ssid.uSSIDLength as usize]).to_string();
-            let c = Conn { ssid, auth: at.wlanSecurityAttributes.dot11AuthAlgorithm, q: a.wlanSignalQuality as i32, rx: a.ulRxRate / 1000, tx: a.ulTxRate / 1000, phy: phy_name(a.dot11PhyType) };
+            let raw = a.dot11Ssid.ucSSID[..a.dot11Ssid.uSSIDLength as usize].to_vec();
+            let ssid = ssid_label(&raw);
+            let c = Conn { ssid, raw, auth: at.wlanSecurityAttributes.dot11AuthAlgorithm, q: a.wlanSignalQuality as i32, rx: a.ulRxRate / 1000, tx: a.ulTxRate / 1000, phy: phy_name(a.dot11PhyType) };
             WlanFreeMemory(data);
             c
         });
@@ -151,7 +164,7 @@ pub(super) unsafe fn read_one(h: HANDLE, g: &windows_sys::core::GUID) -> (Vec<Ne
                     out[i].connected = true;
                     out.swap(0, i);
                 }
-                None => out.insert(0, Net { ssid: c.ssid.clone(), q: c.q, secure: c.auth != 1, profile: Some(c.ssid.clone()), connected: true, auth: c.auth, g: *g }),
+                None => out.insert(0, Net { ssid: c.ssid.clone(), raw: c.raw.clone(), q: c.q, secure: c.auth != 1, profile: Some(c.ssid.clone()), connected: true, auth: c.auth, g: *g }),
             }
         }
         (out, conn, err == ERROR_ACCESS_DENIED)
@@ -229,21 +242,32 @@ pub(super) fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+/// The security a Wi-Fi profile can be made for from just a password, as the XML authentication name. None for
+/// enterprise networks (WPA/WPA2/WPA3-Enterprise, the 192-bit one included) and anything unknown: those need a
+/// username, a certificate or a server check that only Windows' own Wi-Fi settings ask for (#1339).
+pub(super) fn join_auth(auth: i32) -> Option<&'static str> {
+    match auth {
+        1 => Some("open"),
+        4 => Some("WPAPSK"),
+        7 => Some("WPA2PSK"),
+        9 => Some("WPA3SAE"),
+        _ => None,
+    }
+}
+
 /// Saves a profile for a new network and connects. shortcut: only open and WPA/WPA2/WPA3 personal (password) networks; enterprise ones go to Windows settings.
 pub(super) unsafe fn wifi_join(n: &Net, pass: &str) {
-    let (auth, key) = match n.auth {
-        1 => ("open", String::new()),
-        4 => ("WPAPSK", pass.into()),
-        7 => ("WPA2PSK", pass.into()),
-        _ => ("WPA3SAE", pass.into()),
-    };
+    let Some(auth) = join_auth(n.auth) else { return }; // enterprise: only Windows' own settings can join it
+    let key = if auth == "open" { String::new() } else { pass.into() };
     let sec = if auth == "open" {
         "<authEncryption><authentication>open</authentication><encryption>none</encryption><useOneX>false</useOneX></authEncryption>".to_string()
     } else {
         format!("<authEncryption><authentication>{auth}</authentication><encryption>AES</encryption><useOneX>false</useOneX></authEncryption><sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>", esc(&key))
     };
     let name = esc(&n.ssid);
-    let xml = format!("<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{name}</name><SSIDConfig><SSID><name>{name}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>auto</connectionMode><MSM><security>{sec}</security></MSM></WLANProfile>");
+    // the profile name is our label; the SSID itself must stay the exact bytes, so a non-UTF-8 one goes as hex
+    let ssid_xml = if std::str::from_utf8(&n.raw).is_ok() { format!("<name>{name}</name>") } else { format!("<hex>{}</hex>", ssid_hex(&n.raw)) };
+    let xml = format!("<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{name}</name><SSIDConfig><SSID>{ssid_xml}</SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>auto</connectionMode><MSM><security>{sec}</security></MSM></WLANProfile>");
     let x = wide(&xml);
     let mut reason = 0u32;
     let ok = with_iface(&n.g, |h, g| WlanSetProfile(h, g, 0, x.as_ptr(), null(), 1, null_mut(), &mut reason) == 0).unwrap_or(false);
@@ -280,7 +304,7 @@ unsafe fn connected_to(g: &windows_sys::core::GUID, ssid: &str) -> bool {
         }
         let at = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
         let a = &at.wlanAssociationAttributes;
-        let ok = at.isState == wlan_interface_state_connected && String::from_utf8_lossy(&a.dot11Ssid.ucSSID[..a.dot11Ssid.uSSIDLength as usize]) == ssid;
+        let ok = at.isState == wlan_interface_state_connected && ssid_label(&a.dot11Ssid.ucSSID[..a.dot11Ssid.uSSIDLength as usize]) == ssid;
         WlanFreeMemory(data as *const _);
         ok
     })
@@ -319,4 +343,34 @@ pub(super) unsafe fn wifi_radio_wlan(on: bool) {
         let s = WLAN_PHY_RADIO_STATE { dwPhyIndex: 0, dot11SoftwareRadioState: if on { dot11_radio_state_on } else { dot11_radio_state_off }, dot11HardwareRadioState: dot11_radio_state_on };
         WlanSetInterface(h, g, wlan_intf_opcode_radio_state, size_of::<WLAN_PHY_RADIO_STATE>() as u32, &s as *const _ as *const _, null());
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn different_ssid_bytes_never_share_a_label() {
+        assert_eq!(ssid_label(b"Home"), "Home");
+        assert_eq!(ssid_label("café".as_bytes()), "café"); // valid UTF-8 is kept as it is
+        let (a, b) = (ssid_label(&[0x41, 0xFE]), ssid_label(&[0x41, 0xFF]));
+        assert_ne!(a, b, "two different SSIDs must stay two rows");
+        assert!(a.starts_with('A') && b.starts_with('A'), "{a} {b}");
+        assert!(a.contains("41FE") && b.contains("41FF"), "{a} {b}");
+        assert_eq!(ssid_hex(&[0x41, 0xFE]), "41FE");
+        assert_eq!(ssid_label(b""), "");
+    }
+
+    #[test]
+    fn only_personal_networks_are_joined_from_a_password() {
+        // open (no password), WPA, WPA2 and WPA3 personal build a profile themselves
+        assert_eq!(join_auth(1), Some("open"));
+        assert_eq!(join_auth(4), Some("WPAPSK"));
+        assert_eq!(join_auth(7), Some("WPA2PSK"));
+        assert_eq!(join_auth(9), Some("WPA3SAE"));
+        // WEP has no passphrase, and enterprise (WPA, WPA2, WPA3, 192-bit) needs what Windows settings asks for (#1339)
+        for a in [2, 3, 5, 6, 8, 10, 11, 0, -1] {
+            assert_eq!(join_auth(a), None, "auth {a}");
+        }
+    }
 }

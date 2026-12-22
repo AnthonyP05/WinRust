@@ -5,6 +5,8 @@
 mod text;
 mod ui;
 use self::ui::{DragKind, Handle, Mode, Rect, RectF, SelAction, SelBarLayout, Stroke, Tool, TopAction, TopBarLayout};
+pub(crate) use self::ui::ease_out_cubic;
+use crate::{argb, gp_round_path};
 use std::{
     cell::RefCell,
     mem::{size_of, zeroed},
@@ -21,9 +23,9 @@ use windows_sys::Win32::{
         Dwm::{DwmFlush, DwmGetWindowAttribute},
         Gdi::*,
         GdiPlus::{
-            FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath,
+            GdipCreateFromHDC, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath,
             GdipDeletePen, GdipDrawLine, GdipDrawPath, GdipFillEllipse, GdipFillPath, GdipSetPenEndCap, GdipSetPenStartCap, GdipSetPixelOffsetMode, GdipSetSmoothingMode, GpBrush, GpGraphics,
-            GpPath, GpPen, GpSolidFill, LineCapRound, PixelOffsetModeHalf, SmoothingModeAntiAlias, UnitPixel,
+            GpPen, GpSolidFill, LineCapRound, PixelOffsetModeHalf, SmoothingModeAntiAlias, UnitPixel,
         },
     },
     System::LibraryLoader::GetModuleHandleW,
@@ -108,10 +110,6 @@ fn sound_on() -> bool {
 
 fn to_win_rect(r: Rect) -> RECT {
     RECT { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
-}
-
-fn argb(c: u32, alpha: u8) -> u32 {
-    ((alpha as u32) << 24) | ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF)
 }
 
 fn top_item_meta(act: TopAction) -> (&'static str, &'static str) {
@@ -334,14 +332,7 @@ unsafe fn draw_rrect_f(dc: HDC, r: RectF, fill_col: u32, border_col: Option<u32>
     }
     GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
     GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
-    let (x, y, d) = (r.left, r.top, rad.min(w).min(h));
-    let mut path: *mut GpPath = null_mut();
-    GdipCreatePath(FillModeAlternate, &mut path);
-    GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
-    GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
-    GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
-    GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
-    GdipClosePathFigure(path);
+    let path = gp_round_path(r.left, r.top, w, h, rad.min(w).min(h));
     let mut br: *mut GpSolidFill = null_mut();
     GdipCreateSolidFill(argb(fill_col, 246), &mut br);
     GdipFillPath(g, br as *mut GpBrush, path);
@@ -376,7 +367,7 @@ struct BtnStyle {
 fn press_width_scale(anim: Option<(f32, f32, Instant)>) -> f32 {
     match anim {
         Some((a, b, at)) => {
-            let e = ui::ease_out_cubic(at.elapsed().as_secs_f32() * 1000.0 / PRESS_ANIM_MS);
+            let e = ease_out_cubic(at.elapsed().as_secs_f32() * 1000.0 / PRESS_ANIM_MS);
             a + (b - a) * e
         }
         None => 1.0,
@@ -1156,7 +1147,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             let (in_top, top_hit) = ST.with_borrow(|slot| {
                 slot.as_ref().map_or((false, None), |s| {
                     let tb = current_top_bar(s);
-                    (tb.bar.contains(pt), ui::hit_top_bar(&tb, pt))
+                    (tb.bar.contains(pt), ui::hit_item(&tb.items, pt))
                 })
             });
             if in_top {
@@ -1187,7 +1178,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 return 0;
             }
             let (in_sel_bar, sel_hit) = ST.with_borrow(|slot| {
-                slot.as_ref().and_then(current_sel_bar).map_or((false, None), |sb| (sb.bar.contains(pt), ui::hit_sel_bar(&sb, pt)))
+                slot.as_ref().and_then(current_sel_bar).map_or((false, None), |sb| (sb.bar.contains(pt), ui::hit_item(&sb.items, pt)))
             });
             if in_sel_bar {
                 if let Some(act) = sel_hit {
@@ -1290,10 +1281,10 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 }
                 let tb = current_top_bar(s);
                 let in_top = tb.bar.contains(pt);
-                let ht = if in_top { ui::hit_top_bar(&tb, pt) } else { None };
+                let ht = if in_top { ui::hit_item(&tb.items, pt) } else { None };
                 let (in_sel, hs) = current_sel_bar(s).map_or((false, None), |sb| {
                     let inside = sb.bar.contains(pt);
-                    (inside, if inside { ui::hit_sel_bar(&sb, pt) } else { None })
+                    (inside, if inside { ui::hit_item(&sb.items, pt) } else { None })
                 });
                 let over_ui = in_top || in_sel;
                 if ht.is_some() || hs.is_some() {

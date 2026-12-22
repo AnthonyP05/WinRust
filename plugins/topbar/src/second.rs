@@ -415,7 +415,8 @@ const BTN_W: i32 = 36; // button width, logical px
 const BTN_GAP: i32 = 2; // gap between buttons, logical px
 
 fn clock_w() -> i32 {
-    sc(96)
+    // Measure under at_monitor's scale. The paint rectangle also leaves a 6 px outer inset.
+    clock_width_for(false) + sc(6)
 }
 
 const CHEV: i32 = -20; // chooses the tray icons of this monitor
@@ -462,7 +463,9 @@ fn icons(hwnd: HWND) -> Vec<usize> {
 fn right(hwnd: HWND) -> (Side, Vec<usize>) {
     let tray = crate::opt(crate::Opt::SecondNoTray) == 0;
     let shown = if tray { icons(hwnd) } else { Vec::new() };
-    (Side::new(tray, crate::opt(crate::Opt::SecondNoClock) == 0, shown.len(), clock_w(), sc(TRAY_W)), shown)
+    let clock = crate::opt(crate::Opt::SecondNoClock) == 0;
+    let width = if clock { clock_w() } else { 0 };
+    (Side::new(tray, clock, shown.len(), width, sc(TRAY_W)), shown)
 }
 
 /// Tray icon `slot` of `side`, `size` px square, on a bar whose client area is `client`.
@@ -1170,5 +1173,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn secondary_clock_fits_both_lines_at_each_scale() {
+        let old = SCALE.get();
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            SCALE.set(scale);
+            unsafe {
+                let [_, small, _, bold] = bar_fonts();
+                let dc = CreateCompatibleDC(null_mut());
+                let (time, date) = clock_texts();
+                let required = clock_cell_w(text_size(dc, bold, &time).0, text_size(dc, small, &date).0);
+                DeleteDC(dc);
+                assert_eq!(clock_w() - sc(6), required, "secondary clock at {scale}x");
+            }
+        }
+        SCALE.set(old);
     }
 }

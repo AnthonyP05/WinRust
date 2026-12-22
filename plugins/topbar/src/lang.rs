@@ -106,8 +106,7 @@ fn layout_label(klid: &str) -> Option<String> {
         let mut buf = [0u16; 256];
         let src = wide(&indirect);
         if unsafe { SHLoadIndirectString(src.as_ptr(), buf.as_mut_ptr(), buf.len() as u32, null()) } >= 0 {
-            let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-            let s = String::from_utf16_lossy(&buf[..n]);
+            let s = wstr_of(&buf);
             if !s.is_empty() {
                 return Some(s);
             }
@@ -380,8 +379,12 @@ fn chinese_mode(query: impl Fn(WPARAM) -> Option<usize>) -> Option<&'static str>
     Some(if conversion & IME_CMODE_NATIVE as usize != 0 { "中" } else { "英" })
 }
 
+fn is_chinese(layout: isize) -> bool {
+    layout as usize & 0x3ff == LANG_CHINESE as usize // PRIMARYLANGID
+}
+
 unsafe fn lang_name(target: HWND, layout: HKL) -> Option<String> {
-    if layout as usize & 0x3ff == LANG_CHINESE as usize { // PRIMARYLANGID
+    if is_chinese(layout as isize) {
         let ime = ImmGetDefaultIMEWnd(target);
         if !ime.is_null() && let Some(label) = chinese_mode(|command| {
             let mut reply = 0;
@@ -417,6 +420,22 @@ pub(crate) unsafe fn init(bar: HWND) {
 
 pub(crate) unsafe fn stop() {
     LANG_WORK.lock().unwrap().take();
+}
+
+/// Whether the label shown for `shown` (window, layout) may be out of date for `now`: the window or the layout changed, or
+/// a Chinese IME, which switches between Chinese and English without a change of either.
+fn label_may_change(now: (isize, isize), shown: Option<(isize, isize)>) -> bool {
+    is_chinese(now.1) || shown != Some(now)
+}
+
+/// The language timer's look, twelve times a second: the worker is asked (it reads the registry) only when there can be
+/// something new.
+pub(crate) unsafe fn poll_lang() {
+    let target = lang_target();
+    let layout = GetKeyboardLayout(GetWindowThreadProcessId(target, null_mut()));
+    if label_may_change((target as isize, layout as isize), LANG_SOURCE.get()) {
+        refresh_lang();
+    }
 }
 
 pub(crate) unsafe fn refresh_lang() {
@@ -458,6 +477,16 @@ thread_local! {
 #[cfg(test)]
 mod tests {
     use super::{KlidHint, klid_hint, layout_short};
+
+    #[test]
+    fn only_a_chinese_layout_is_asked_again_for_the_same_window() {
+        let (english, chinese) = (0x0409_0409, 0x0804_0804);
+        assert!(super::label_may_change((1, english), None)); // nothing shown yet
+        assert!(!super::label_may_change((1, english), Some((1, english))));
+        assert!(super::label_may_change((2, english), Some((1, english))));
+        assert!(super::label_may_change((1, 0x0419_0419), Some((1, english))));
+        assert!(super::label_may_change((1, chinese), Some((1, chinese)))); // its IME switches between 中 and 英 by itself
+    }
 
     #[test]
     fn klid_hint_uses_layout_half_not_only_language() {

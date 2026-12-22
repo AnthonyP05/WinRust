@@ -1078,7 +1078,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
         }
         WM_TIMER if wp == LANG_TIMER => {
-            refresh_lang();
+            poll_lang();
             drop_target::poll(); // a drag held over a button of an elevated bar (no drop target there) brings its window forward
         }
         LANG_READY => lang_ready(hwnd),
@@ -1314,13 +1314,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
         }
         WM_DPICHANGED => {
+            // An auto-hidden bar waits past the edge of its monitor. With another monitor there at a different scale, every
+            // slide crosses between them and sends this, though no display changed: closing the panels shut Start the moment
+            // Win opened it. Only the scale of the bar's own monitor counts, not the one of the monitor it is passing over.
+            let s = main_bar_scale();
+            if (SCALE.get() - s).abs() < 0.001 {
+                return 0;
+            }
             fly::close_now();
             liquid::refresh(hwnd);
             reset_drift_gate();
             DISPLAY_AT.set(now_ms());
             barmon::apply();
-            let dpi = (wp & 0xffff) as u32;
-            let s = if dpi > 0 { dpi as f32 / 96.0 } else { main_bar_scale() };
             apply_main_scale(s);
             place(hwnd);
         }

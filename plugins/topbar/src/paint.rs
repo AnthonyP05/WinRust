@@ -24,6 +24,23 @@ impl FrameBuf {
     const EMPTY: Self = Self { dc: null_mut(), bmp: null_mut(), bits: null_mut(), w: 0, h: 0, dib: false };
 }
 
+/// COLORREF -> GDI+'s ARGB.
+pub(super) fn argb(c: u32, alpha: u8) -> u32 {
+    (alpha as u32) << 24 | (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255)
+}
+
+/// A closed rounded rectangle for GDI+; `d` is the corner's diameter, no larger than `w` and `h`. The caller deletes the path.
+pub(super) unsafe fn gp_round_path(x: f32, y: f32, w: f32, h: f32, d: f32) -> *mut GpPath {
+    let mut path: *mut GpPath = null_mut();
+    GdipCreatePath(FillModeAlternate, &mut path);
+    GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+    GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
+    GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
+    GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+    GdipClosePathFigure(path);
+    path
+}
+
 /// Fills `r` (right / bottom exclusive) in colour `c`; `rad` > 0 rounds the corners (rad = corner diameter), anti-aliased
 /// through GDI+. Plain GDI for square boxes and when GDI+ is not available.
 pub(super) unsafe fn fill(dc: HDC, r: RECT, c: u32, rad: i32) {
@@ -52,16 +69,9 @@ pub(super) unsafe fn fill(dc: HDC, r: RECT, c: u32, rad: i32) {
     }
     GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
     GdipSetPixelOffsetMode(g, PixelOffsetModeHalf); // pixel i spans [i, i+1): straight edges stay crisp
-    let (x, y, d) = (r.left as f32, r.top as f32, (rad as f32).min(w).min(h));
-    let mut path: *mut GpPath = null_mut();
-    GdipCreatePath(FillModeAlternate, &mut path);
-    GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
-    GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
-    GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
-    GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
-    GdipClosePathFigure(path);
+    let path = gp_round_path(r.left as f32, r.top as f32, w, h, (rad as f32).min(w).min(h));
     let mut br: *mut GpSolidFill = null_mut();
-    GdipCreateSolidFill(0xFF00_0000 | (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255), &mut br); // COLORREF -> ARGB
+    GdipCreateSolidFill(argb(c, 255), &mut br);
     GdipFillPath(g, br as *mut GpBrush, path);
     GdipDeleteBrush(br as *mut GpBrush);
     GdipDeletePath(path);
@@ -117,7 +127,16 @@ pub(super) unsafe fn icon_of(h: HWND) -> HICON {
     for which in [1usize, 2, 0] {
         // ICON_BIG, ICON_SMALL2, ICON_SMALL
         let mut r = 0usize;
-        SendMessageTimeoutW(h, WM_GETICON, which, 0, SMTO_ABORTIFHUNG, 40, &mut r);
+        if SendMessageTimeoutW(h, WM_GETICON, which, 0, SMTO_ABORTIFHUNG, 40, &mut r) == 0 {
+            // a busy app: the two other questions would hold the bar for 40 ms each as well. The icon it had stays
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, &mut pid);
+            let last = META.with_borrow(|m| m.get(&(h as usize)).filter(|e| e.0 == pid).map_or(null_mut(), |e| e.3));
+            if !last.is_null() {
+                return last;
+            }
+            break;
+        }
         if r != 0 {
             return r as HICON;
         }
@@ -131,34 +150,21 @@ pub(super) unsafe fn icon_of(h: HWND) -> HICON {
 }
 
 unsafe fn exe_icon_of(h: HWND) -> HICON {
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
     use windows_sys::Win32::UI::Shell::{SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGetFileInfoW};
     thread_local! {
         static EXE_ICONS: RefCell<HashMap<String, usize>> = RefCell::new(HashMap::new());
     }
-    let mut pid = 0u32;
-    GetWindowThreadProcessId(h, &mut pid);
-    if pid == 0 {
+    let path = exe_raw(h);
+    if path.is_empty() {
         return null_mut();
     }
-    let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-    if proc.is_null() {
-        return null_mut();
-    }
-    let mut buf = [0u16; 260];
-    let mut len = buf.len() as u32;
-    let ok = QueryFullProcessImageNameW(proc, 0, buf.as_mut_ptr(), &mut len);
-    CloseHandle(proc);
-    if ok == 0 || len == 0 {
-        return null_mut();
-    }
-    let key = String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase();
+    let key = path.to_ascii_lowercase();
     EXE_ICONS.with_borrow_mut(|cache| {
         if let Some(&ic) = cache.get(&key) {
             return ic as HICON;
         }
         let mut sfi: SHFILEINFOW = std::mem::zeroed();
-        SHGetFileInfoW(buf.as_ptr(), 0, &mut sfi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON);
+        SHGetFileInfoW(wide(&path).as_ptr(), 0, &mut sfi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON);
         cache.insert(key, sfi.hIcon as usize);
         sfi.hIcon
     })

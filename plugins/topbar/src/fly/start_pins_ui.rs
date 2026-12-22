@@ -95,11 +95,6 @@ pub(super) fn lock_open_group() -> std::sync::MutexGuard<'static, String> {
     OPEN_GROUP.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub(super) fn ease_out_cubic(t: f32) -> f32 {
-    let u = 1.0 - t.clamp(0.0, 1.0);
-    1.0 - u * u * u
-}
-
 pub(super) fn default_group_name() -> &'static str {
     t!(
         "Новая группа",
@@ -148,10 +143,6 @@ pub(super) fn max_scroll_y(content_h: i32) -> i32 {
     (content_h - start_vp_h()).max(0)
 }
 
-pub(super) fn all_grid() -> bool {
-    crate::opt(crate::Opt::StartGrid) != 0 && QUERY.with_borrow(|q| q.is_empty())
-}
-
 fn visible_pin_count(query_empty: bool) -> usize {
     let pin_count = if query_empty { lock_pins().items.len() } else { 0 };
     crate::start_pins::visible_pin_count(crate::opt(crate::Opt::NoStartPins), query_empty, pin_count)
@@ -184,7 +175,7 @@ fn recent_horizontal(cur: usize, first: usize, size: usize, right: bool) -> usiz
 /// Unified vertical layout for Start's single scrollable page in logical px relative to `list_y()`.
 pub(super) fn start_layout(w: i32) -> StartLayout {
     let query_empty = QUERY.with_borrow(|q| q.is_empty());
-    let grid_all = all_grid();
+    let grid_all = grid();
     let pin_count = visible_pin_count(query_empty);
     let f = filtered();
     let recent_count = SEG.get().n;
@@ -489,10 +480,6 @@ pub(super) unsafe fn activate_pin_item(w: i32, idx: usize) -> bool {
         }
         None => false,
     }
-}
-
-pub(super) fn pt_in_rect(rc: RECT, x: i32, y: i32) -> bool {
-    x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom
 }
 
 /// Number of visible rows inside an open Pinned Group card, clamped to fit `h` even at 175%-200% DPI.

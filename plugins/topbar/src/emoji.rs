@@ -223,14 +223,6 @@ fn utf16_inputs(s: &str) -> Vec<INPUT> {
     out
 }
 
-fn clamp_to_work(x: i32, y: i32, w: i32, h: i32, work: RECT) -> (i32, i32) {
-    let min_x = work.left + 8;
-    let max_x = (work.right - w - 8).max(min_x);
-    let min_y = work.top + 8;
-    let max_y = (work.bottom - h - 8).max(min_y);
-    (x.clamp(min_x, max_x), y.clamp(min_y, max_y))
-}
-
 unsafe fn anchor_pos(target: HWND, w: i32, h: i32) -> (i32, i32) {
     let mut pt = POINT { x: 0, y: 0 };
     let mut found = false;

@@ -305,16 +305,7 @@ unsafe fn dwell(bar: isize, h: i32) {
         HOVER.set((bar, h, now));
     } else if since != 0 && now.saturating_sub(since) >= BRING_REST_MS as u64 {
         HOVER.set((bar, h, 0));
-        if h >= 1 {
-            // The foreground window may be the source of a drag onto its own group. Skip it once, never cycle
-            // while the drag stays put: the last window of the group the user had in front comes up, else the
-            // button order.
-            let front = GetForegroundWindow();
-            let w = BTNS.with_borrow(|b| b.get(h as usize).and_then(|b| RECENT.with_borrow(|v| recent_pick(&b.wins, front, v))));
-            if let Some(w) = w.filter(|&w| IsWindow(w) != 0 && GetForegroundWindow() != w) {
-                bring_fast(w); // no restore confirmation on this thread: the tick that runs this must not stall
-            }
-        }
+        bring_recent(h);
     }
 }
 
@@ -361,7 +352,11 @@ pub(crate) unsafe fn poll() {
 /// forward. `DRAG_HIT` is fresh here: DragOver answers until the drag leaves, and DragLeave kills this timer.
 pub(crate) unsafe fn bring_rest(bar: *mut std::ffi::c_void) {
     KillTimer(bar, 45);
-    let h = DRAG_HIT.get();
+    bring_recent(DRAG_HIT.get());
+}
+
+/// Brings the app of button `h` forward, if `h` is an app's button.
+unsafe fn bring_recent(h: i32) {
     if h < 1 {
         return;
     }
