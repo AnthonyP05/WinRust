@@ -22,8 +22,8 @@ pub(crate) fn refresh_buttons() {
         DestroyIcon(icon);
         false
     }));
+    unsafe { snap_group::refresh_among(&wins); }
     BTNS.set(build_buttons(wins));
-    unsafe { snap_group::refresh(); }
 }
 
 thread_local! {
@@ -267,12 +267,26 @@ pub(super) fn refresh_windows() {
     BTNS.with_borrow(|b| b.iter().flat_map(|b| &b.wins).for_each(|&w| unsafe { hide_stub(w); fit_normal(w); fit_restored(w); mac::fit_app(w) }));
 }
 
+/// Nobody sees the bar, nor anything else that shows its readings: they need not be read, and nothing be drawn.
+pub(super) fn unseen() -> bool {
+    BAR_P.get() <= 0.0 && !bar_sliding() && !fly::any_open() && !mac_dock() && opt(Opt::Island) == 0 && second::none()
+}
+
+/// The readings a hidden bar did without, for the moment it comes back.
+pub(super) unsafe fn fresh_status() {
+    read_volume();
+    read_wifi();
+    refresh_discord();
+    widgets::poll();
+}
+
 /// Everything polled once a second: battery, volume, wifi, explorer, dead tray icons.
 pub(super) fn refresh_status() {
     let n = TICK.get();
     TICK.set(n + 1);
     rem::check(); // a reminder that fell due pops up
     devbat::start();
+    let seen = !unseen();
     unsafe {
         shelf::update(); // the notch's clock and apps
         shelf::retop();
@@ -280,7 +294,9 @@ pub(super) fn refresh_status() {
         let ok = GetSystemPowerStatus(&mut p) != 0 && p.BatteryFlag & 128 == 0 && p.BatteryLifePercent <= 100;
         BAT.set(if ok { (p.BatteryLifePercent as i32, p.ACLineStatus == 1) } else { (-1, false) });
         CHARGING.store(ok && p.BatteryFlag & 8 != 0, Relaxed);
-        read_volume();
+        if seen {
+            read_volume();
+        }
         let up = !find_other("Shell_TrayWnd").is_null();
         // asked again only for a new shell window: it walks the process list
         thread_local!(static SHELL: Cell<usize> = const { Cell::new(usize::MAX) });
@@ -301,10 +317,12 @@ pub(super) fn refresh_status() {
         if announce_due(n, TAPPS.with_borrow(|t| t.len())) {
             announce();
         }
-        if n.is_multiple_of(3) {
-            read_wifi();
+        if seen {
+            if n.is_multiple_of(3) {
+                read_wifi();
+            }
+            refresh_discord();
         }
-        refresh_discord();
     }
     unsafe {
         // icons of apps that died without NIM_DELETE

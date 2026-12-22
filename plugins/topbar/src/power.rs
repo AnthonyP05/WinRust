@@ -51,11 +51,21 @@ pub(crate) fn hibernate_glyph() -> &'static str {
     "\u{E823}"
 }
 
+thread_local! { static POWER_SHOWN: Cell<(u64, bool)> = const { Cell::new((0, true)) }; } // when it was read (ms), and what it said
+
+/// Asked several times for every picture of the bar, and for every move of the pointer on it: the file is looked for once a second.
 pub(crate) fn power_shown() -> bool {
-    !power_off_marker().exists()
+    let (now, (at, shown)) = (unsafe { now_ms() }, POWER_SHOWN.get());
+    if now.saturating_sub(at) < 1000 {
+        return shown;
+    }
+    let shown = !power_off_marker().exists();
+    POWER_SHOWN.set((now, shown));
+    shown
 }
 
 pub(crate) fn set_power_shown(on: bool) {
+    POWER_SHOWN.set((0, on));
     let _ = if on { std::fs::remove_file(power_off_marker()) } else { std::fs::write(power_off_marker(), "1") };
 }
 
@@ -380,7 +390,7 @@ unsafe fn navigation_font(cell: RECT, fallback: HFONT) -> HFONT {
 }
 
 /// The gear, Search, Task View and Recycle Bin; `cell(start, len)` is a button's rectangle along the bar.
-pub(super) unsafe fn paint_lead(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, cell: impl Fn(i32, i32) -> RECT) {
+pub(super) unsafe fn paint_lead(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, cell: impl Fn(i32, i32) -> RECT, asked: impl Fn(i32, i32) -> bool) {
     let all = [
         (GEAR, (opt(Opt::NoGear) == 0).then_some(l.gear_x), sc(GEAR_X.1), "\u{E713}"),
         (SEARCH, l.lead_pos(SEARCH), l.bw, "\u{E721}"),
@@ -391,10 +401,15 @@ pub(super) unsafe fn paint_lead(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, c
         let Some(at) = at else { continue };
         let slots = lead_keys().iter().filter(|&&x| x == k).count() as i32;
         let icon_cell = cell(at, if slots > 1 { sc(36) } else { len });
+        let whole = if slots > 1 { cell(at, slots * (l.bw + l.gap) - l.gap) } else { icon_cell };
+        if !asked(whole.left, whole.right) {
+            continue;
+        }
         SelectObject(dc, navigation_font(icon_cell, f_glyph));
         if slots > 1 {
-            let rc = cell(at, slots * (l.bw + l.gap) - l.gap);
+            let rc = whole;
             glow(dc, k, hot == k, rc, mix(pal().bg, pal().hover, 0.7), pal().hover, sc(16));
+            drawn(rc.left, rc.right);
             text(dc, glyph, icon_cell, pal().dim, DT_CENTER);
             SelectObject(dc, bar_fonts()[0]);
             let at = RECT { left: rc.left + sc(38), right: rc.right - sc(8), ..rc };
@@ -406,6 +421,7 @@ pub(super) unsafe fn paint_lead(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, c
             continue;
         }
         glow(dc, k, hot == k, icon_cell, pal().bg, pal().hover, sc(8));
+        drawn(icon_cell.left, icon_cell.right);
         text(dc, glyph, icon_cell, if hot == k { pal().text } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
         SelectObject(dc, f_glyph);
     }
@@ -456,7 +472,7 @@ mod tests {
             let draw = |px| {
                 set(Opt::NavigationIconPx, px);
                 fill(dc, client, pal().bg, 0);
-                paint_lead(dc, &l, NONE, f, cell);
+                paint_lead(dc, &l, NONE, f, cell, |_, _| true);
                 paint_power(dc, &l, NONE, f, cell);
                 let span = |r: RECT| {
                     let bg = GetPixel(dc, r.left, 6);

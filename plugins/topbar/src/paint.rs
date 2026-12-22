@@ -267,7 +267,7 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     let active_bg = mix(pal().active, pal().accent, 0.12);
     let cell = |y: i32, len: i32| RECT { left: lft, top: y, right: rgt, bottom: y + len };
 
-    paint_lead(dc, &l, hot, f_glyph, cell);
+    paint_lead(dc, &l, hot, f_glyph, cell, |_, _| true);
 
     BTNS.with_borrow(|btns| {
         for (i, b) in btns.iter().take(PRIMARY_N.get()).enumerate() {
@@ -581,9 +581,76 @@ fn glide_part(ms: u64) -> f32 {
     1.0 - 0.7f32.powf(ms / 15.6)
 }
 
+/// The parts of the bar that are drawn: all of it, or in a picture of an animation only what moves. A whole picture costs
+/// over a millisecond, and one app coming to the front takes some forty of them on a 240 Hz display.
+struct Parts {
+    region: HRGN, // null: all
+}
+
+thread_local! { pub(super) static MOVING: RefCell<Vec<[i32; 2]>> = const { RefCell::new(Vec::new()) }; } // the parts, from .. to, that the next picture of an animation is for
+
+thread_local! { pub(super) static PICTURES: Cell<u32> = const { Cell::new(0) }; } // how often the whole bar was drawn
+
+impl Parts {
+    /// What Windows asks for. Before BeginPaint, which forgets it.
+    unsafe fn asked(hwnd: HWND, w: i32, h: i32) -> Parts {
+        let region = CreateRectRgn(0, 0, 0, 0);
+        let mut b: RECT = zeroed();
+        let kind = GetUpdateRgn(hwnd, region, 0);
+        GetRgnBox(region, &mut b);
+        let all = kind <= NULLREGION || (kind == SIMPLEREGION && b.left <= 0 && b.top <= 0 && b.right >= w && b.bottom >= h);
+        let mut parts = Parts { region };
+        if all {
+            parts.make_all();
+        }
+        parts
+    }
+    unsafe fn make_all(&mut self) {
+        if !self.region.is_null() {
+            DeleteObject(self.region);
+            self.region = null_mut();
+        }
+    }
+    /// Whether anything between `l` and `r` is to be drawn.
+    unsafe fn has(&self, l: i32, r: i32) -> bool {
+        self.region.is_null() || RectInRegion(self.region, &RECT { left: l, top: 0, right: r, bottom: i16::MAX as i32 }) != 0
+    }
+}
+
+/// What lies between `l` and `r` has just been drawn: if it is not where it is going yet, the next picture is for it too.
+pub(super) fn drawn(l: i32, r: i32) {
+    if BUSY.replace(false) {
+        MOVING.with_borrow_mut(|m| if !m.contains(&[l, r]) { m.push([l, r]) });
+    }
+}
+
+impl Drop for Parts {
+    fn drop(&mut self) {
+        unsafe { self.make_all() };
+    }
+}
+
+/// Timer 4: the next picture of what moves.
+pub(super) unsafe fn next_picture(hwnd: HWND) {
+    let parts = MOVING.take();
+    if IsWindowVisible(hwnd) == 0 {
+        winrust_common::pace::stop(hwnd, 4); // it went away in the middle of a fade: no picture would ever end this
+        return;
+    }
+    if parts.is_empty() {
+        InvalidateRect(hwnd, null(), 0);
+    }
+    for [left, right] in parts {
+        InvalidateRect(hwnd, &RECT { left, top: 0, right, bottom: i16::MAX as i32 }, 0);
+    }
+}
+
 pub(super) unsafe fn paint(hwnd: HWND) {
     let _t = liquid::Span::new("bar-frame");
     let mut ps: PAINTSTRUCT = zeroed();
+    let mut now_at: RECT = zeroed();
+    GetClientRect(hwnd, &mut now_at);
+    let mut parts = Parts::asked(hwnd, now_at.right, now_at.bottom);
     let wdc = BeginPaint(hwnd, &mut ps);
     let mut cr: RECT = zeroed();
     GetClientRect(hwnd, &mut cr);
@@ -597,11 +664,21 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     GLIDE.set((now, glide_part(now.saturating_sub(GLIDE.get().0))));
     let alpha = bar_alpha();
     let dib = style().glass() || alpha < 255;
+    let was = FRAME.with(Cell::get);
     let (dc, bits) = FRAME.with(|slot| frame_buffer(slot, wdc, cr.right, h, dib));
     if dc.is_null() {
         EndPaint(hwnd, &ps);
         return;
     }
+    // in part only over the last picture, and only where the window takes it over in part: per-pixel alpha is handed over whole
+    if dib || vert() || mac_dock() || was.bmp != FRAME.with(Cell::get).bmp {
+        parts.make_all();
+    }
+    if parts.region.is_null() {
+        MOVING.take(); // everything is looked at again
+        PICTURES.set(PICTURES.get().wrapping_add(1));
+    }
+    SelectClipRgn(dc, parts.region);
     if style().glass() && !bits.is_null() {
         std::slice::from_raw_parts_mut(bits, (cr.right * h) as usize).fill(0);
     }
@@ -648,7 +725,8 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     let hot = if dragging.is_some() { -1 } else { HOT.get() };
     let active_bg = mix(pal().active, pal().accent, 0.12); // the focused app's button: a hint of the accent, not plain grey
 
-    paint_lead(dc, &l, hot, f_glyph, cell);
+    let apps_l = l.apps.0 - sc(6); // with the hairline before it
+    paint_lead(dc, &l, hot, f_glyph, cell, |from, to| parts.has(from, to));
 
     // Start, pinned apps, open windows (center)
     SelectObject(dc, f_txt);
@@ -668,6 +746,11 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 x
             } else if i == 0 { l.btn_pos(0) } else { slide_x(&keys[i], l.btn_pos(i as i32)) };
             let bw = l.btn_width(i as i32);
+            drawn(0, apps_l); // it glides: over its neighbours
+            let span = [x - sc(3), x + bw + sc(3)]; // an icon's mark hangs over a little
+            if !parts.has(span[0], span[1]) {
+                continue;
+            }
             let r = RECT { left: x, top, right: x + bw, bottom: bot };
             let labeled = show_labels() && i > 0 && !b.wins.is_empty() && bw > l.bw + sc(16);
             let act = b.wins.contains(&fg);
@@ -685,6 +768,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             if i == 0 {
                 // Windows logo in four tiles, lit from the top left; grows a little on hover, squeezes on click
                 start_logo(dc, r, th, tp);
+                drawn(span[0], span[1]);
                 continue;
             }
             let ic = match b.pin {
@@ -720,10 +804,15 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                     }
                 }
             }
+            drawn(span[0], span[1]);
         }
         SLIDE.with_borrow_mut(|v| v.retain(|(k, _)| keys.iter().any(|x| x.as_ref() == Some(k)))); // closed windows leave no entry
     });
 
+    'right: {
+    if !parts.has(apps_l, cr.right) {
+        break 'right;
+    }
     // a hairline between the app buttons and the tray side
     fill(dc, RECT { left: l.apps.0 - sc(5), top: mid - sc(9), right: l.apps.0 - sc(5) + 1, bottom: mid + sc(9) }, pal().line, 0);
 
@@ -808,6 +897,8 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     SelectObject(dc, f_small);
     text(dc, &dt, RECT { left: cb.left, top: mid - sc(1), right: cb.right, bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
     }
+    drawn(apps_l, cr.right);
+    }
 
     if style().glass() {
         liquid::present(hwnd, dc, bits, cr.right, h);
@@ -815,7 +906,9 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         present(hwnd, wdc, dc, bits, &bg, cr, alpha);
     }
     SelectObject(dc, of);
-    if BUSY.get() {
+    SelectClipRgn(dc, null_mut());
+    drawn(0, cr.right); // where nobody said what it is
+    if MOVING.with_borrow(|m| !m.is_empty()) {
         winrust_common::pace::start(hwnd, 4); // next animation frame
     } else {
         winrust_common::pace::stop(hwnd, 4);
@@ -879,6 +972,59 @@ mod tests {
             SelectObject(dc, stock);
             DeleteObject(second);
             DeleteDC(dc);
+        }
+    }
+
+    // The real painter on a window off the screen: the pointer comes to a button, and its pictures are drawn in part. What is
+    // there in the end must be what drawing the whole bar gives.
+    #[test]
+    fn pictures_drawn_in_part_add_up_to_the_whole_one() {
+        use super::*;
+        unsafe {
+            if style().glass() || vert() || mac_dock() || bar_alpha() < 255 {
+                return; // a look that is always drawn whole
+            }
+            let window = |w| CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wide("STATIC").as_ptr(), null(), WS_POPUP | WS_VISIBLE, -32000, -32000, w, 48, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+            let (bar, a, b, c) = (window(900), window(10), window(10), window(10));
+            let button = |wins: Vec<HWND>| Btn { pin: None, wins, icon: LoadIconW(null_mut(), IDI_APPLICATION), mon: 0, title: String::new() };
+            BTNS.set(vec![button(vec![]), button(vec![a]), button(vec![b]), button(vec![c])]);
+            PRIMARY_N.set(4);
+            let picture = || {
+                GdiFlush();
+                let f = FRAME.with(Cell::get);
+                let mut px = vec![0u32; (f.w * f.h) as usize];
+                assert_eq!(GetBitmapBits(f.bmp, px.len() as i32 * 4, px.as_mut_ptr() as _), px.len() as i32 * 4);
+                px
+            };
+            InvalidateRect(bar, null(), 0);
+            paint(bar);
+            let before = picture();
+            HOT.set(2);
+            InvalidateRect(bar, null(), 0);
+            paint(bar);
+            let moving = MOVING.with_borrow(Vec::clone);
+            if winrust_common::motion::enabled() {
+                assert!(moving.iter().any(|m| m[1] - m[0] < 200), "one button moves, not the bar: {moving:?}");
+            }
+            let (mut pictures, whole) = (0, PICTURES.get());
+            while MOVING.with_borrow(|m| !m.is_empty()) {
+                std::thread::sleep(std::time::Duration::from_millis(4));
+                next_picture(bar);
+                assert_ne!(GetUpdateRect(bar, null_mut(), 0), 0);
+                paint(bar);
+                pictures += 1;
+                assert!(pictures < 500, "it never comes to rest");
+            }
+            let last = picture();
+            assert!(before != last, "the button lights up");
+            assert_eq!(PICTURES.get(), whole, "drawn in part");
+            InvalidateRect(bar, null(), 0);
+            paint(bar);
+            assert!(last == picture(), "after {pictures} pictures in part");
+            winrust_common::pace::stop(bar, 4);
+            BTNS.set(Vec::new());
+            HOT.set(NONE);
+            for w in [bar, a, b, c] { DestroyWindow(w); }
         }
     }
 

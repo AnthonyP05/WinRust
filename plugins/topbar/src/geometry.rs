@@ -219,15 +219,22 @@ pub(super) fn clock_w() -> i32 {
 pub(super) fn clock_width_for(dock: bool) -> i32 {
     unsafe {
         let [f_txt, f_small, _, f_bold] = bar_fonts();
-        let dc = CreateCompatibleDC(null_mut());
         if dock {
+            let dc = CreateCompatibleDC(null_mut());
             let w = text_size(dc, f_txt, &mac::clock_line()).0 + 2 * sc(10);
             DeleteDC(dc);
             return w;
         }
-        let (tm, dt) = clock_texts();
-        let w = clock_cell_w(text_size(dc, f_bold, &tm).0, text_size(dc, f_small, &dt).0);
+        // every picture and every move of the pointer lays the bar out: the texts are measured when they or the fonts change
+        thread_local! { static LAST: RefCell<Option<((String, String), u64, i32)>> = const { RefCell::new(None) }; }
+        let (texts, fonts) = (clock_texts(), FONTS.get()[0].1);
+        if let Some(w) = LAST.with_borrow(|l| l.as_ref().filter(|l| l.0 == texts && l.1 == fonts).map(|l| l.2)) {
+            return w;
+        }
+        let dc = CreateCompatibleDC(null_mut());
+        let w = clock_cell_w(text_size(dc, f_bold, &texts.0).0, text_size(dc, f_small, &texts.1).0);
         DeleteDC(dc);
+        LAST.set(Some((texts, fonts, w)));
         w
     }
 }

@@ -335,10 +335,14 @@ unsafe fn monitor_work_areas() -> HashMap<isize, RECT> {
 pub(crate) unsafe fn refresh() {
     let mut wins: Vec<HWND> = Vec::new();
     EnumWindows(Some(collect), &mut wins as *mut _ as LPARAM);
+    refresh_among(&wins);
+}
 
+/// `refresh` for a caller that has just listed the apps' windows (`collect`).
+pub(crate) unsafe fn refresh_among(wins: &[HWND]) {
     let mon_works = monitor_work_areas();
     let mut by_mon: HashMap<isize, (RECT, Vec<(usize, [i32; 4])>)> = HashMap::new();
-    for w in wins {
+    for &w in wins {
         if IsWindow(w) == 0 || IsWindowVisible(w) == 0 || IsZoomed(w) != 0 || IsIconic(w) != 0 {
             continue;
         }

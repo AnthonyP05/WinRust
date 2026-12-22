@@ -32,7 +32,7 @@ fn note(n: &UserNotification) -> windows::core::Result<Note> {
     Ok(Note { id: n.Id()?, app, text: one_line(&parts) })
 }
 
-fn read() -> windows::core::Result<Option<Vec<Note>>> {
+pub(crate) fn read() -> windows::core::Result<Option<Vec<Note>>> {
     let l = UserNotificationListener::Current()?;
     if l.GetAccessStatus()? != UserNotificationListenerAccessStatus::Allowed {
         return Ok(None);
@@ -74,7 +74,7 @@ fn fresh(seen: &mut Option<Vec<u32>>, now: &[Note]) -> Vec<Note> {
 
 /// The state of Windows' notification store: the header of the store's SQLite index, which every change rewrites. Reading
 /// these 48 bytes takes a fraction of a millisecond, asking for the list some 14 ms of processor time. None: not readable.
-fn store_state() -> Option<[u8; 48]> {
+pub(crate) fn store_state() -> Option<[u8; 48]> {
     use std::io::Read;
     let file = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Microsoft\Windows\Notifications\wpndatabase.db-shm");
     let mut b = [0; 48];
@@ -90,14 +90,14 @@ struct Looks {
 
 impl Looks {
     /// `now` is the store's state at this look. Asked when it changed and once more after that (the list may follow the
-    /// store by a moment); otherwise every eighth time, should the store not tell. A store that cannot be read: always.
+    /// store by a moment); otherwise once in five minutes, should the store not tell. A store that cannot be read: always.
     fn ask(&mut self, now: Option<[u8; 48]>) -> bool {
         if now.is_none() || now != self.state {
             (self.state, self.same) = (now, 0);
             return true;
         }
         self.same += 1;
-        self.same == 1 || self.same.is_multiple_of(8)
+        self.same == 1 || self.same.is_multiple_of(75)
     }
 }
 
@@ -174,8 +174,8 @@ mod tests {
         let (a, b) = (Some([1; 48]), Some([2; 48]));
         assert!(l.ask(a)); // the bar just started
         assert!(l.ask(a)); // once more after a change
-        assert!((2..8).all(|_| !l.ask(a)));
-        assert!(l.ask(a)); // the eighth look without a change
+        assert!((2..75).all(|_| !l.ask(a)));
+        assert!(l.ask(a)); // five minutes without a change
         assert!(!l.ask(a));
         assert!(l.ask(b));
         assert!(l.ask(b));

@@ -428,13 +428,35 @@ fn label_may_change(now: (isize, isize), shown: Option<(isize, isize)>) -> bool 
     is_chinese(now.1) || shown != Some(now)
 }
 
-/// The language timer's look, twelve times a second: the worker is asked (it reads the registry) only when there can be
-/// something new.
-pub(crate) unsafe fn poll_lang() {
+/// How often the layout is looked at, besides at every change of the window in front and once a second. A Chinese IME
+/// switches between Chinese and English without telling anyone; another layout is seen within a quarter of a second; with
+/// a single one there is nothing to look for, and the bar is not woken up for it.
+fn look_every(chinese: bool, layouts: i32) -> Option<u32> {
+    if chinese { Some(80) } else { (layouts > 1).then_some(250) }
+}
+
+#[cfg(test)]
+#[test]
+fn a_single_layout_is_not_watched() {
+    assert_eq!(look_every(false, 1), None);
+    assert_eq!(look_every(false, 0), None); // Windows did not say
+    assert_eq!(look_every(false, 2), Some(250));
+    assert_eq!(look_every(true, 1), Some(80));
+}
+
+/// A look at the keyboard layout: the worker is asked (it reads the registry) only when there can be something new.
+pub(crate) unsafe fn poll_lang(bar: HWND) {
     let target = lang_target();
     let layout = GetKeyboardLayout(GetWindowThreadProcessId(target, null_mut()));
     if label_may_change((target as isize, layout as isize), LANG_SOURCE.get()) {
         refresh_lang();
+    }
+    let every = look_every(is_chinese(layout as isize), GetKeyboardLayoutList(0, null_mut()));
+    if LANG_EVERY.replace(every) != every {
+        match every {
+            Some(ms) => _ = SetTimer(bar, LANG_TIMER, ms, None),
+            None => _ = KillTimer(bar, LANG_TIMER),
+        }
     }
 }
 
@@ -470,6 +492,7 @@ pub(crate) unsafe fn lang_ready(bar: HWND) {
 thread_local! {
     pub(crate) static LANG_LABEL: RefCell<String> = const { RefCell::new(String::new()) };
     static LANG_SOURCE: Cell<Option<(isize, isize)>> = const { Cell::new(None) };
+    static LANG_EVERY: Cell<Option<u32>> = const { Cell::new(None) }; // what LANG_TIMER runs at, ms
     static LANG_MISSES: Cell<u32> = const { Cell::new(0) }; // consecutive label-less queries for LANG_SOURCE
     pub(crate) static SIG: Cell<(u64, u32)> = const { Cell::new((0, 0)) }; // (hash of the last painted state, ticks since the last repaint)
 }

@@ -40,6 +40,7 @@ The taskbar replacement. `main.rs` holds types, shared state, the window procedu
 | `lang.rs` | the keyboard layout button |
 | `launch.rs` | starting our other programs and media keys. |
 | `link.rs` | Which network icon the bar shows: the connection in use, not just any adapter that happens to be connected. Pu |
+| `load.rs` | tests only, by hand: what the timers, a window event and a picture of the bar cost in processor time. Run it before and after a change to them |
 | `notif.rs` | The notifications under the calendar (#126): Windows keeps them, UserNotificationListener reads and dismisses |
 | `options.rs` | the settings files and use counters. |
 | `paint.rs` | drawing the bar. |
@@ -74,3 +75,12 @@ The taskbar replacement. `main.rs` holds types, shared state, the window procedu
 | `widgets.rs` | widgets: the built-in processor and memory ones (#205) and the mods'. The `widget` blocks of the mods run in r |
 | `wmi.rs` | WMI over COM: what used to be a PowerShell `Get-CimInstance` (~0.5 s and a new process per call). / Connects t |
 | `workarea.rs` | The strip the bar reserves on a monitor: pure geometry, kept apart from the Win32 code so it also compiles and |
+
+## Keeping it cheap
+
+The bar runs all day, so nothing may run while nothing changes:
+
+- A window event goes through `events::windows_changed`: sure ones (a window that has a button) and maybes (one that came up), looked at together on timer 8. Do not call `refresh_windows` from an event.
+- An animation says what moves with `paint::drawn(from, to)` right after drawing it; the next picture then redraws only that. Without it the whole bar is drawn again, up to 240 times a second.
+- Readings only the bar shows are skipped while `unseen()` and read again by `fresh_status` when it comes back.
+- Timer 3 (`fs_watch`) compares a few cheap values and calls `fs_update` only for a new one. What `fs_update` starts to depend on has to be in `Look`, or can wait for the 1 s tick.

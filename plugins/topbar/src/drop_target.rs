@@ -309,16 +309,29 @@ unsafe fn dwell(bar: isize, h: i32) {
     }
 }
 
-/// Drag hover for a bar that is no OLE drop target (an elevated bar refuses OLE drags from normal-rights apps):
-/// called on the language timer's tick, it watches the held mouse itself, so the bring still works at any
-/// integrity level. A bar with a live drop target does not need this (OLE asks DragOver on every move).
-pub(crate) unsafe fn poll() {
-    if INSTALLED.get() {
-        return;
+/// Timer of `poll`: runs only while the left button is held.
+pub(crate) const TIMER: usize = 47;
+
+/// The bar is no drop target, and has to notice a drag over it by itself.
+pub(crate) fn needs_watch() -> bool {
+    !INSTALLED.get()
+}
+
+/// Four times a second (fs_watch): a bar without a drop target starts `poll` when the mouse is held on something else.
+pub(crate) unsafe fn watch(bar: windows_sys::Win32::Foundation::HWND) {
+    if !INSTALLED.get() && GetAsyncKeyState(VK_LBUTTON as i32) < 0 {
+        SetTimer(bar, TIMER, 80, None);
     }
+}
+
+/// Drag hover for a bar that is no OLE drop target (an elevated bar refuses OLE drags from normal-rights apps):
+/// it watches the held mouse itself, so the bring still works at any integrity level. A bar with a live drop
+/// target does not need this (OLE asks DragOver on every move).
+pub(crate) unsafe fn poll(bar: windows_sys::Win32::Foundation::HWND) {
     let mut under: Option<(windows_sys::Win32::Foundation::HWND, bool)> = None;
     if GetAsyncKeyState(VK_LBUTTON as i32) >= 0 {
         OWN_PRESS.set(false); // the release can happen outside our windows
+        KillTimer(bar, TIMER);
     } else if !OWN_PRESS.get() && BUTTON_DRAG.with_borrow(|d| d.is_none()) {
         // real pixels, whatever the monitor's scale: the second bar is a per-monitor window
         let ctx = windows_sys::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(-4_isize as _);

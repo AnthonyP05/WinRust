@@ -54,6 +54,13 @@ pub(super) unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> i32 {
     1
 }
 
+/// `w`, asked alone: a window that belongs on a button.
+pub(super) unsafe fn listed(w: HWND) -> bool {
+    let mut found: Vec<HWND> = Vec::new();
+    collect(w, &mut found as *mut _ as LPARAM);
+    !found.is_empty()
+}
+
 /// Shared with `winrust_common::desktop` (Win+D) so taskbar, Alt+Tab, and Show Desktop apply one rule.
 pub(super) use winrust_common::window_list::app_style;
 

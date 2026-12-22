@@ -21,12 +21,58 @@ pub(super) unsafe fn app_window() -> HWND {
     if IsWindow(last) != 0 { last } else { fg }
 }
 
+thread_local! {
+    static SURE: Cell<bool> = const { Cell::new(false) }; // something about a window on a button has changed
+    static MAYBE: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) }; // windows that came up: on a button, if they are apps' windows
+    static LOOKED: Cell<u64> = const { Cell::new(0) }; // when the buttons were last made again after an event, ms
+}
+
+/// How long after a window event the bar looks, `since` ms after its last look: soon, for what one action brings with it to
+/// be looked at together; during a storm of events (a build, a title that counts) five times a second.
+fn look_delay(since: u64) -> u32 {
+    200u64.saturating_sub(since).max(30) as u32
+}
+
+#[cfg(test)]
+#[test]
+fn a_storm_of_window_events_is_looked_at_five_times_a_second() {
+    assert_eq!(look_delay(u64::MAX), 30); // the first in a while
+    assert_eq!(look_delay(180), 30);
+    assert_eq!(look_delay(100), 100);
+    assert_eq!(look_delay(0), 200);
+}
+
+/// The buttons may be out of date: because of `maybe`, if that is a window for a button at all, or in any case.
+pub(super) unsafe fn windows_changed(bar: HWND, maybe: Option<HWND>) {
+    match maybe {
+        Some(w) => MAYBE.with_borrow_mut(|m| if !m.contains(&w) { m.push(w) }),
+        None => SURE.set(true),
+    }
+    if !WIN_DIRTY.replace(true) {
+        SetTimer(bar, 8, look_delay(now_ms().saturating_sub(LOOKED.get())), None);
+    }
+}
+
+/// Timer 8: whether what happened since the last look can have changed a button. Menus, tooltips and the windows programs
+/// open for themselves come and go all the time, and making the buttons again asks every window on the desktop.
+pub(super) unsafe fn worth_a_look() -> bool {
+    let (sure, maybe) = (SURE.replace(false), MAYBE.take());
+    let worth = sure || maybe.into_iter().any(|w| listed(w));
+    if worth {
+        LOOKED.set(now_ms());
+    }
+    worth
+}
+
 /// Repaints (GDI+, the costly part) only when something shown changed; `tick`: every 10th tick anyway as a safety net.
 pub(super) unsafe fn repaint_if_changed(hwnd: HWND, tick: bool) {
     if tick && mac_dock() {
         mac::tick(hwnd);
     } else if tick {
         mac::corner_hide();
+    }
+    if unseen() {
+        return; // it is drawn when it comes back
     }
     let (last, quiet) = SIG.get();
     let s = view_sig();
@@ -78,8 +124,8 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
         return;
     }
     let known = || BTNS.with_borrow(|b| b.iter().any(|b| b.wins.contains(&w)));
-    let top = || GetAncestor(w, GA_PARENT) == GetDesktopWindow();
-    let relevant = match ev {
+    let new = || IsWindowVisible(w) != 0 && GetAncestor(w, GA_PARENT) == GetDesktopWindow();
+    match ev {
         0x0003 => {
             let mut pid = 0;
             GetWindowThreadProcessId(w, &mut pid);
@@ -107,14 +153,14 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
             island::wake(); // back on top of the newly active app at once
             shelf::update(); // the dot under the app in front
             fs_update(bar); // EVENT_SYSTEM_FOREGROUND: the active button and fullscreen may change
-            true
+            poll_lang(bar); // each window has its own layout
+            repaint_if_changed(bar, false); // the active button at once, not with the next look at all of them
+            windows_changed(bar, None);
         }
-        0x8001 => known(),                                                   // destroyed: it can no longer be asked anything, but it may be one of ours
-        0x800C => (uncombine() && known()) || (!known() && top()),            // title set: update labels or add a newly titled window
-        _ => top() || known(),       // created, shown, hidden, cloaked, uncloaked, minimized, restored
-    };
-    if relevant && !WIN_DIRTY.replace(true) {
-        SetTimer(bar, 8, 30, None);
+        0x800C if known() => if uncombine() { windows_changed(bar, None) }, // title set: only labels show it
+        _ if known() => windows_changed(bar, None), // destroyed, hidden, cloaked, minimized, restored
+        0x8002 | 0x8018 | 0x800C if new() => windows_changed(bar, Some(w)), // shown, uncloaked, or it has a title now
+        _ => {}
     }
 }
 
@@ -124,7 +170,9 @@ pub(super) unsafe fn view_sig() -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     crate::devbat::list().hash(&mut h);
     BTNS.with_borrow(|b| b.iter().for_each(|b| (b.pin, b.icon as usize, &b.title, b.wins.iter().map(|&w| (w as usize, IsIconic(w))).collect::<Vec<_>>()).hash(&mut h)));
-    (uncombine(), GetForegroundWindow() as usize, BAT.get(), CHARGING.load(Relaxed), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts(), i18n::style::glass_cfg(), i18n::style::icon_size(), i18n::style::custom_colors()).hash(&mut h);
+    let fg = GetForegroundWindow();
+    let active = BTNS.with_borrow(|b| b.iter().position(|b| b.wins.contains(&fg))); // which window without a button is in front shows nowhere
+    (uncombine(), active, BAT.get(), CHARGING.load(Relaxed), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts(), i18n::style::glass_cfg(), i18n::style::icon_size(), i18n::style::custom_colors()).hash(&mut h);
     PINS.with_borrow(|pins| pins.iter().for_each(|p| (p.icon as usize, p.file_manager).hash(&mut h)));
     TAPPS.with_borrow(|t| t.iter().for_each(|x| (x.hwnd as usize, x.uid, x.icon as usize, x.hidden, &x.tip).hash(&mut h)));
     h.finish()

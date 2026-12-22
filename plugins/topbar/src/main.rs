@@ -94,6 +94,8 @@ mod winkeys; // Win+arrow keys without Explorer: the snap table and its geometry
 mod jump; // the apps' own jump lists in the right-click menu
 mod gesture; // three-finger touchpad swipes: the rule, pure (host-tested)
 mod touchpad; // the touchpad's contacts through Raw Input, for those swipes
+#[cfg(test)]
+mod load; // what the bar's repeated work costs, measured by hand
 use geometry::*;
 pub(crate) use options::*;
 use popups::*;
@@ -950,12 +952,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         let w = lp as HWND;
         match wp {
+            8 => { poll_lang(hwnd); return 0 } // HSHELL_LANGUAGE
             0x8006 => {
                 FLASH.with_borrow_mut(|f| if !f.contains(&w) { f.push(w) }); // HSHELL_FLASH
                 FLASH_ON.set(true);
                 SetTimer(hwnd, FLASH_TIMER, 500, None); // blink while a window asks for attention
             }
-            4 | 0x8004 | 2 => FLASH.with_borrow_mut(|f| f.retain(|&x| x != w)), // activated (HSHELL_WINDOWACTIVATED / RUDEAPPACTIVATED), destroyed
+            // activated (HSHELL_WINDOWACTIVATED / RUDEAPPACTIVATED), destroyed: every window's, but only one that blinked
+            // changes the bar here. The active button is win_event's
+            4 | 0x8004 | 2 if FLASH.with_borrow(|f| f.contains(&w)) => FLASH.with_borrow_mut(|f| f.retain(|&x| x != w)),
             _ => return 0,
         }
         InvalidateRect(hwnd, null(), 0);
@@ -1040,7 +1045,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
             }
         }
-        WM_TIMER if wp == 3 => fs_update(hwnd),
+        WM_TIMER if wp == 3 => fs_watch(hwnd),
         WM_TIMER if wp == 44 => edge_watch(hwnd),
         WM_TIMER if wp == 45 => drop_target::bring_rest(hwnd), // a drag rested on an app button: its first window comes forward
         WM_TIMER if wp == 46 => drop_target::drag_tick(), // a drag is over the bar: its picture stays above the bar, the cancel is polled
@@ -1078,15 +1083,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 second::invalidate();
             }
         }
-        WM_TIMER if wp == LANG_TIMER => {
-            poll_lang();
-            drop_target::poll(); // a drag held over a button of an elevated bar (no drop target there) brings its window forward
-        }
+        WM_TIMER if wp == LANG_TIMER => poll_lang(hwnd),
+        WM_TIMER if wp == drop_target::TIMER => drop_target::poll(hwnd), // a drag held over a button of an elevated bar (no drop target there) brings its window forward
         LANG_READY => lang_ready(hwnd),
+        0x0219 if wp == 7 => devbat::soon(), // WM_DEVICECHANGE, DBT_DEVNODES_CHANGED
         WM_TIMER if wp == 9 => _ = InvalidateRect(hwnd, null(), 0), // the next charging bar
-        WM_TIMER if wp == 4 => {
-            InvalidateRect(hwnd, null(), 0);
-        }
+        WM_TIMER if wp == 4 => next_picture(hwnd),
         WM_TIMER if wp == 5 => bar_step(hwnd),
         START_CHANGED => {
             fs_update(hwnd);
@@ -1158,6 +1160,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WIN_DIRTY.set(false);
             hide_taskbar_if_shown();
+            if !worth_a_look() {
+                return 0;
+            }
             refresh_windows();
             keep_in_place(hwnd); // content-fit sizing follows opened, closed, or retitled app buttons immediately
             repaint_if_changed(hwnd, false);
@@ -1172,8 +1177,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if work_area_drifted() && may_fix_drift() { fix_work_area_drift(hwnd); }
             refresh_status();
             note_front();
-            argus::poll(hwnd); // an Argus readings strip is taken over, followed, or given back here
-            if widgets::poll() {
+            let seen = !unseen();
+            if seen {
+                argus::poll(hwnd); // an Argus readings strip is taken over, followed, or given back here
+            }
+            poll_lang(hwnd);
+            if seen && widgets::poll() {
                 if HOT.get() == CPU_METER && IsWindowVisible(TIPWND.get()) != 0 {
                     show_tip(widgets::cpu_tip(), tip_cx(&bar_layout(hwnd), CPU_METER), false);
                 }
@@ -1606,7 +1615,7 @@ fn main() {
         quick::refresh();
         announce(); // apps already running re-add their icons to us
         SetTimer(hwnd, 1, 1000, None); // status poll; windows come from win_event
-        SetTimer(hwnd, LANG_TIMER, 80, None); // Shift can change IME mode without changing the layout or focus
+        poll_lang(hwnd); // sets LANG_TIMER where the layout has to be watched
         BAR.store(hwnd as isize, Relaxed);
         touchpad::listen(hwnd); // three-finger swipe down: Explorer's own does nothing while its taskbar is hidden
         i18n::shortcuts::allow_broadcast(hwnd as _); // the bar may run elevated, rust-shortcuts does not
@@ -1619,9 +1628,10 @@ fn main() {
         windows_sys::Win32::UI::Accessibility::SetWinEventHook(0x000A, 0x000B, null_mut(), Some(snap_proc), 0, 0, 0); // EVENT_SYSTEM_MOVESIZESTART..END
         // Foreground includes our own popups, so opening Start or another panel dismisses the tray.
         windows_sys::Win32::UI::Accessibility::SetWinEventHook(0x0003, 0x0003, null_mut(), Some(win_event), 0, 0, 0);
-        // Minimize start/end, create..hide, name, cloaked/uncloaked (2 = WINEVENT_SKIPOWNPROCESS). Not
-        // LOCATIONCHANGE: it fires for every caret and cursor move; a fullscreen switch comes as ABN_FULLSCREENAPP and the 1 s tick
-        for (a, b) in [(0x0016, 0x0017), (0x8000, 0x8003), (0x800C, 0x800C), (0x8017, 0x8018)] {
+        // Minimize start/end, destroy, show, hide, name, cloaked/uncloaked (2 = WINEVENT_SKIPOWNPROCESS). Not
+        // LOCATIONCHANGE: it fires for every caret and cursor move; a fullscreen switch comes as ABN_FULLSCREENAPP and the 1 s tick.
+        // Not CREATE: a window is on no button before it is shown, and every program makes some that never are
+        for (a, b) in [(0x0016, 0x0017), (0x8001, 0x8003), (0x800C, 0x800C), (0x8017, 0x8018)] {
             windows_sys::Win32::UI::Accessibility::SetWinEventHook(a, b, null_mut(), Some(win_event), 0, 0, 2);
         }
         i18n::shortcuts::reload();

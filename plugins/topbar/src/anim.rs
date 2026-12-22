@@ -208,6 +208,9 @@ pub(super) unsafe fn bar_anim(hwnd: HWND) {
         }
         return;
     }
+    if cur <= 0.0 && target > cur {
+        fresh_status(); // it was not kept up to date while nobody saw it
+    }
     let (show_ms, hide_ms) = slide_durations();
     BAR_SLIDE.set(Some(BarSlide { t0: now_ms(), p0: cur, target, show_ms, hide_ms, last_pos: None }));
     winrust_common::pace::start(hwnd, 5);
@@ -241,6 +244,9 @@ pub(super) unsafe fn bar_step(hwnd: HWND) {
         // for no reason (the flicker reports). Sliding away never raises it.
         SetWindowPos(hwnd, HWND_TOPMOST, px, py, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | if shown && !FULLSCREEN.load(Relaxed) { 0 } else { SWP_NOZORDER });
         slide.last_pos = Some((px, py));
+    }
+    if shown {
+        InvalidateRect(hwnd, null(), 0); // its picture is from before it left
     }
     if shown && mac_dock() && !SLID_ONCE.replace(true) {
         // the first time it has no frame to slide in with: drawn before it moves

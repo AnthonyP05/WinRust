@@ -106,6 +106,11 @@ fn bars() -> Vec<(HWND, [i32; 4])> {
     BARS.with_borrow(|b| b.clone())
 }
 
+/// The main bar is the only one.
+pub(super) fn none() -> bool {
+    BARS.with_borrow(|b| b.is_empty())
+}
+
 /// Whether `w` is the bar window of one of the other monitors.
 pub(super) fn is_bar(w: HWND) -> bool {
     BARS.with_borrow(|b| b.iter().any(|&(h, _)| h == w))

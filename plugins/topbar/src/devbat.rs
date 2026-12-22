@@ -1,12 +1,13 @@
 //! The battery of connected devices (mice, keyboards, headsets, controllers) beside the PC's own battery on the bar.
 //! Windows' Bluetooth battery property covers most of them; a DualSense, a Logitech receiver's mouse and an Arctis Nova 7
 //! keep their level in their own HID reports, asked for here.
-//! Polled every 30 s on a thread: SetupAPI walks every device of the PC, too slow for the bar's 1 s tick.
+//! Polled every 30 s on a thread (without any such device: when Windows says that one came, and every 5 min): SetupAPI walks
+//! every device of the PC, too slow for the bar's 1 s tick.
 
 use std::{
     mem::{size_of, zeroed},
     ptr::{null, null_mut},
-    sync::{Mutex, Once},
+    sync::{Condvar, Mutex, Once},
     time::Duration,
 };
 use windows_sys::{
@@ -45,19 +46,43 @@ pub(crate) fn start() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         std::thread::spawn(|| loop {
-            let mut v = unsafe { bluetooth() };
-            let ds = v.iter().any(|d| d.name.contains("DualSense"));
-            for d in unsafe { hid_devices(ds) } {
-                if !v.iter().any(|x| x.name == d.name) {
-                    v.push(d);
-                }
-            }
+            let v = look();
+            // a look costs some 15 ms of processor time: seldom while no device tells its level. One that comes is told by
+            // Windows (`soon`)
+            let wait = Duration::from_secs(if v.is_empty() { 300 } else { 30 });
             if let Ok(mut d) = DEVS.lock() {
                 *d = v;
             }
-            std::thread::sleep(Duration::from_secs(30));
+            let asked = SOON.0.lock().unwrap_or_else(|e| e.into_inner());
+            let asked = *SOON.1.wait_timeout_while(asked, wait, |asked| !*asked).unwrap_or_else(|e| e.into_inner()).0;
+            if asked {
+                std::thread::sleep(Duration::from_secs(3)); // one device comes as several, one after the other
+                *SOON.0.lock().unwrap_or_else(|e| e.into_inner()) = false;
+            }
         });
     });
+}
+
+static SOON: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// A device came or went (WM_DEVICECHANGE).
+pub(crate) fn soon() {
+    if let Ok(mut asked) = SOON.0.lock() {
+        *asked = true;
+        SOON.1.notify_one();
+    }
+}
+
+/// Every connected device that tells its battery level.
+pub(crate) fn look() -> Vec<Dev> {
+    let mut v = unsafe { bluetooth() };
+    let ds = v.iter().any(|d| d.name.contains("DualSense"));
+    for d in unsafe { hid_devices(ds) } {
+        if !v.iter().any(|x| x.name == d.name) {
+            v.push(d);
+        }
+    }
+    v
 }
 
 unsafe fn prop(set: HDEVINFO, info: &SP_DEVINFO_DATA, key: &DEVPROPKEY) -> Option<Vec<u8>> {

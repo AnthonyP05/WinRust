@@ -129,6 +129,14 @@ pub(crate) unsafe fn sync_host() {
         SetWindowPos(host, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         return;
     }
+    // laying the bar out and moving two windows is work for when the bar has changed: it moved, was drawn again as a whole,
+    // or another Shell_TrayWnd has come before the host
+    thread_local! { static DONE: Cell<([i32; 4], u32)> = const { Cell::new(([0; 4], 0)) }; }
+    let now = (rect_to_arr(r), PICTURES.get());
+    if !NOTIFY.get().is_null() && DONE.get() == now && FindWindowW(wide("Shell_TrayWnd").as_ptr(), null()) == host {
+        return;
+    }
+    DONE.set(now);
     // explorer re-raises its own Shell_TrayWnd now and then; ours must stay in front so apps keep finding it first
     SetWindowPos(host, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
     if NOTIFY.get().is_null() {
@@ -555,8 +563,8 @@ pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
         // when the bar announces itself (TaskbarCreated), so a restarted bar learns it too.
         if SKIP.with_borrow_mut(|s| taskband(s, wp, lp as HWND, |x| IsWindow(x) != 0)) {
             let bar = BAR.load(Relaxed) as HWND;
-            if !bar.is_null() && !WIN_DIRTY.replace(true) {
-                SetTimer(bar, 8, 30, None);
+            if !bar.is_null() {
+                windows_changed(bar, None);
             }
         }
         return 0;

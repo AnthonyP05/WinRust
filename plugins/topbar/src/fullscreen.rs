@@ -8,6 +8,56 @@ thread_local! {
     pub(super) static FS_OFF: Cell<u64> = const { Cell::new(0) }; // when a fullscreen window was last missing, ms (0 = it is there)
     pub(super) static FS_POLL: Cell<bool> = const { Cell::new(true) }; // timer 3 runs (set in main)
     static FS_FRONT: Cell<(isize, u64)> = const { Cell::new((0, 0)) }; // the window that holds the front and since when, ms
+    static SETTLED: Cell<Option<Look>> = const { Cell::new(None) }; // what fs_update last saw, when it left nothing pending
+}
+
+/// What decides about the bar's place and can change without a window event: a change of any of it calls for fs_update.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Look {
+    front: isize,
+    at: [i32; 4],
+    style: [i32; 2], // minimized and maximized are in it
+    over: bool, // the pointer holds the bar, or calls it
+    panel: bool, // one of the bar's own is open
+}
+
+unsafe fn look() -> Look {
+    let front = GetForegroundWindow();
+    let mut at: RECT = zeroed();
+    GetWindowRect(front, &mut at);
+    let mut pt = POINT { x: 0, y: 0 };
+    GetCursorPos(&mut pt);
+    Look {
+        front: front as isize,
+        at: rect_to_arr(at),
+        style: [GetWindowLongW(front, GWL_STYLE), GetWindowLongW(front, GWL_EXSTYLE)],
+        over: pointer_over(pt),
+        panel: fly::any_open() || IsWindowVisible(TRAYFLY.get()) != 0,
+    }
+}
+
+/// Timer 3, four times a second: a few cheap questions, and fs_update's many only when an answer is a new one. The
+/// 1 s tick and every change of the window in front ask it in any case.
+pub(super) unsafe fn fs_watch(hwnd: HWND) {
+    drop_target::watch(hwnd);
+    if SETTLED.get().is_none_or(|s| s != look()) {
+        fs_update(hwnd);
+    }
+}
+
+/// The pointer is where it keeps the bar up, or at the edge of the screen where it brings a hidden one back.
+unsafe fn pointer_over(pt: POINT) -> bool {
+    let [l, t, r, b] = crate::barmon::rect();
+    if !on_primary(pt.x - l, pt.y - t, r - l, b - t) {
+        return shelf::under(pt);
+    }
+    let up = BAR_P.get() > 0.0;
+    let over = if vert() {
+        if i18n::style::side() == i18n::style::Side::Left { pt.x <= l || (pt.x < l + bar_h() && up) } else { pt.x >= r - 1 || (pt.x >= r - bar_h() && up) }
+    } else {
+        if at_top() { pt.y <= t || (pt.y < t + bar_h() && up) } else { pt.y >= b - 1 || (pt.y >= b - bar_h() - dock_gap() && up) }
+    };
+    over || shelf::under(pt)
 }
 
 /// How long another program's window must have held the front before a minimized full screen window counts as left.
@@ -294,13 +344,7 @@ pub(super) unsafe fn fs_update(hwnd: HWND) {
     GetCursorPos(&mut pt);
     // auto-hide: the bar leaves 2 s after the pointer does and comes back at the bottom edge (an open flyout keeps it)
     let now = now_ms();
-    let [ml, mt, mr, mb] = crate::barmon::rect();
-    let (sw, sh) = (mr - ml, mb - mt);
-    let (left, top) = (ml, mt);
-    let on_main = on_primary(pt.x - ml, pt.y - mt, sw, sh);
-    let over = (on_main && if vert() {
-        if i18n::style::side() == i18n::style::Side::Left { pt.x <= left || (pt.x < left + bar_h() && BAR_P.get() > 0.0) } else { pt.x >= left + sw - 1 || (pt.x >= left + sw - bar_h() && BAR_P.get() > 0.0) }
-    } else if at_top() { pt.y <= top || (pt.y < top + bar_h() && BAR_P.get() > 0.0) } else { pt.y >= top + sh - 1 || (pt.y >= top + sh - bar_h() - dock_gap() && BAR_P.get() > 0.0) }) || shelf::under(pt);
+    let over = pointer_over(pt);
     if mac_dock() {
         mac::fit_app(GetForegroundWindow()); // a window just maximized gets its app's height without waiting for the 1 s tick
     }
@@ -350,9 +394,12 @@ pub(super) unsafe fn fs_update(hwnd: HWND) {
         bar_anim(hwnd);
     }
     edgeline::update();
+    // nothing runs out by itself now: no settling time, no delay before the bar hides
+    let still = FS_OFF.get() == 0 && (fs || desk || !hides) && second::none();
+    SETTLED.set(if still { Some(look()) } else { None });
     // the 250 ms watch is only needed while the pointer decides (auto-hide, dock, bar away); otherwise
     // the foreground event, ABN_FULLSCREENAPP and the 1 s tick call this
-    let poll = i18n::style::autohide() || dock() || DESK_HIDE.load(Relaxed) || FS_OFF.get() != 0;
+    let poll = i18n::style::autohide() || dock() || DESK_HIDE.load(Relaxed) || FS_OFF.get() != 0 || drop_target::needs_watch();
     if FS_POLL.replace(poll) != poll {
         if poll {
             SetTimer(hwnd, 3, 250, None);
