@@ -930,13 +930,14 @@ fn map_coord(v: i32, from_lo: i32, from_hi: i32, to_lo: i32, to_hi: i32) -> i32 
 
 /// Runs `f` in PER_MONITOR_AWARE_V2 at the main bar monitor's live DPI, passing its real physical rect and `barmon::rect()`.
 unsafe fn at_main_bar<R>(f: impl FnOnce([i32; 4], [i32; 4]) -> R) -> R {
-    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint, MonitorFromWindow};
+    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext};
     let sys_mon = crate::barmon::rect();
     let bar_hw = crate::BAR.load(Relaxed) as HWND;
     let ctx = SetThreadDpiAwarenessContext(-4isize as _); // PER_MONITOR_AWARE_V2
+    // not MonitorFromWindow(bar): an auto-hidden bar waits past its monitor's edge, which may be on another monitor
     let hmon = if !bar_hw.is_null() && IsWindow(bar_hw) != 0 {
-        MonitorFromWindow(bar_hw, MONITOR_DEFAULTTONEAREST)
+        crate::barmon::hmon()
     } else {
         MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
     };
