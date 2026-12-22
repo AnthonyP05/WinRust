@@ -28,6 +28,21 @@ pub(super) fn phy_name(t: i32) -> &'static str {
     }
 }
 
+/// Hex of an SSID's bytes, as a WLAN profile's `<SSID><hex>` wants it.
+fn ssid_hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02X}")).collect()
+}
+
+/// The row label and profile key of an SSID. Plain UTF-8 normally; an SSID that is not valid UTF-8 carries its bytes
+/// in brackets, so two different networks that both decode to the same replacement character never share one row or
+/// one profile name (#1338).
+fn ssid_label(b: &[u8]) -> String {
+    match std::str::from_utf8(b) {
+        Ok(s) => s.to_string(),
+        Err(_) => format!("{} [{}]", String::from_utf8_lossy(b), ssid_hex(b)),
+    }
+}
+
 /// The built-in panel through the video driver (`\\.\LCD`, what Windows' own slider talks to): needs no admin rights and no
 /// PowerShell. IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS 0x230498 answers (policy, AC %, DC %); IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS
 /// 0x23049C takes the same three bytes (policy 3: both). No panel (a desktop PC) = the open fails.
@@ -120,12 +135,13 @@ pub(super) unsafe fn read_one(h: HANDLE, g: &windows_sys::core::GUID) -> (Vec<Ne
             let l = &*list;
             for i in 0..l.dwNumberOfItems as usize {
                 let n = &*l.Network.as_ptr().add(i);
-                let ssid = String::from_utf8_lossy(&n.dot11Ssid.ucSSID[..n.dot11Ssid.uSSIDLength as usize]).to_string();
+                let raw = n.dot11Ssid.ucSSID[..n.dot11Ssid.uSSIDLength as usize].to_vec();
+                let ssid = ssid_label(&raw);
                 if ssid.is_empty() {
                     continue;
                 }
                 let pn = String::from_utf16_lossy(&n.strProfileName[..n.strProfileName.iter().position(|&c| c == 0).unwrap_or(0)]);
-                let net = Net { ssid, q: n.wlanSignalQuality as i32, secure: n.bSecurityEnabled != 0, profile: (n.dwFlags & 2 != 0 && !pn.is_empty()).then_some(pn), connected: n.dwFlags & 1 != 0, auth: n.dot11DefaultAuthAlgorithm as i32, g: *g };
+                let net = Net { ssid, raw, q: n.wlanSignalQuality as i32, secure: n.bSecurityEnabled != 0, profile: (n.dwFlags & 2 != 0 && !pn.is_empty()).then_some(pn), connected: n.dwFlags & 1 != 0, auth: n.dot11DefaultAuthAlgorithm as i32, g: *g };
                 match out.iter_mut().find(|o| o.ssid == net.ssid) {
                     Some(o) if o.q < net.q => *o = net,
                     Some(_) => {}
@@ -139,8 +155,9 @@ pub(super) unsafe fn read_one(h: HANDLE, g: &windows_sys::core::GUID) -> (Vec<Ne
         let conn = (WlanQueryInterface(h, g, wlan_intf_opcode_current_connection, null(), &mut size, &mut data, null_mut()) == 0).then(|| {
             let at = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
             let a = &at.wlanAssociationAttributes;
-            let ssid = String::from_utf8_lossy(&a.dot11Ssid.ucSSID[..a.dot11Ssid.uSSIDLength as usize]).to_string();
-            let c = Conn { ssid, auth: at.wlanSecurityAttributes.dot11AuthAlgorithm, q: a.wlanSignalQuality as i32, rx: a.ulRxRate / 1000, tx: a.ulTxRate / 1000, phy: phy_name(a.dot11PhyType) };
+            let raw = a.dot11Ssid.ucSSID[..a.dot11Ssid.uSSIDLength as usize].to_vec();
+            let ssid = ssid_label(&raw);
+            let c = Conn { ssid, raw, auth: at.wlanSecurityAttributes.dot11AuthAlgorithm, q: a.wlanSignalQuality as i32, rx: a.ulRxRate / 1000, tx: a.ulTxRate / 1000, phy: phy_name(a.dot11PhyType) };
             WlanFreeMemory(data);
             c
         });
@@ -151,7 +168,7 @@ pub(super) unsafe fn read_one(h: HANDLE, g: &windows_sys::core::GUID) -> (Vec<Ne
                     out[i].connected = true;
                     out.swap(0, i);
                 }
-                None => out.insert(0, Net { ssid: c.ssid.clone(), q: c.q, secure: c.auth != 1, profile: Some(c.ssid.clone()), connected: true, auth: c.auth, g: *g }),
+                None => out.insert(0, Net { ssid: c.ssid.clone(), raw: c.raw.clone(), q: c.q, secure: c.auth != 1, profile: Some(c.ssid.clone()), connected: true, auth: c.auth, g: *g }),
             }
         }
         (out, conn, err == ERROR_ACCESS_DENIED)
@@ -243,7 +260,9 @@ pub(super) unsafe fn wifi_join(n: &Net, pass: &str) {
         format!("<authEncryption><authentication>{auth}</authentication><encryption>AES</encryption><useOneX>false</useOneX></authEncryption><sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>", esc(&key))
     };
     let name = esc(&n.ssid);
-    let xml = format!("<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{name}</name><SSIDConfig><SSID><name>{name}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>auto</connectionMode><MSM><security>{sec}</security></MSM></WLANProfile>");
+    // the profile name is our label; the SSID itself must stay the exact bytes, so a non-UTF-8 one goes as hex
+    let ssid_xml = if std::str::from_utf8(&n.raw).is_ok() { format!("<name>{name}</name>") } else { format!("<hex>{}</hex>", ssid_hex(&n.raw)) };
+    let xml = format!("<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{name}</name><SSIDConfig><SSID>{ssid_xml}</SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>auto</connectionMode><MSM><security>{sec}</security></MSM></WLANProfile>");
     let x = wide(&xml);
     let mut reason = 0u32;
     let ok = with_iface(&n.g, |h, g| WlanSetProfile(h, g, 0, x.as_ptr(), null(), 1, null_mut(), &mut reason) == 0).unwrap_or(false);
@@ -280,7 +299,7 @@ unsafe fn connected_to(g: &windows_sys::core::GUID, ssid: &str) -> bool {
         }
         let at = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
         let a = &at.wlanAssociationAttributes;
-        let ok = at.isState == wlan_interface_state_connected && String::from_utf8_lossy(&a.dot11Ssid.ucSSID[..a.dot11Ssid.uSSIDLength as usize]) == ssid;
+        let ok = at.isState == wlan_interface_state_connected && ssid_label(&a.dot11Ssid.ucSSID[..a.dot11Ssid.uSSIDLength as usize]) == ssid;
         WlanFreeMemory(data as *const _);
         ok
     })
@@ -319,4 +338,21 @@ pub(super) unsafe fn wifi_radio_wlan(on: bool) {
         let s = WLAN_PHY_RADIO_STATE { dwPhyIndex: 0, dot11SoftwareRadioState: if on { dot11_radio_state_on } else { dot11_radio_state_off }, dot11HardwareRadioState: dot11_radio_state_on };
         WlanSetInterface(h, g, wlan_intf_opcode_radio_state, size_of::<WLAN_PHY_RADIO_STATE>() as u32, &s as *const _ as *const _, null());
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn different_ssid_bytes_never_share_a_label() {
+        assert_eq!(ssid_label(b"Home"), "Home");
+        assert_eq!(ssid_label("café".as_bytes()), "café"); // valid UTF-8 is kept as it is
+        let (a, b) = (ssid_label(&[0x41, 0xFE]), ssid_label(&[0x41, 0xFF]));
+        assert_ne!(a, b, "two different SSIDs must stay two rows");
+        assert!(a.starts_with('A') && b.starts_with('A'), "{a} {b}");
+        assert!(a.contains("41FE") && b.contains("41FF"), "{a} {b}");
+        assert_eq!(ssid_hex(&[0x41, 0xFE]), "41FE");
+        assert_eq!(ssid_label(b""), "");
+    }
 }

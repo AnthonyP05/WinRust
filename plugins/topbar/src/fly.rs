@@ -94,7 +94,8 @@ enum Act {
 }
 
 struct Net {
-    ssid: String,
+    ssid: String, // the label shown: unique per SSID, see ssid_label
+    raw: Vec<u8>, // the SSID bytes themselves: identity, and what a new profile's SSID block needs
     q: i32,
     secure: bool,
     profile: Option<String>,
@@ -111,6 +112,7 @@ fn disconnect_target(nets: &[Net], i: usize) -> Option<windows_sys::core::GUID> 
 
 struct Conn {
     ssid: String,
+    raw: Vec<u8>,
     auth: i32,
     q: i32,
     rx: u32, // Mbps
@@ -2681,7 +2683,7 @@ mod disconnect_tests {
     use super::*;
 
     fn net(ssid: &str, connected: bool, g: u128) -> Net {
-        Net { ssid: ssid.into(), q: 3, secure: true, profile: Some(ssid.into()), connected, auth: 8, g: windows_sys::core::GUID::from_u128(g) }
+        Net { ssid: ssid.into(), raw: ssid.as_bytes().to_vec(), q: 3, secure: true, profile: Some(ssid.into()), connected, auth: 8, g: windows_sys::core::GUID::from_u128(g) }
     }
 
     #[test]
