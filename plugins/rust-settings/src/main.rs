@@ -117,6 +117,7 @@ enum Tone {
 enum Op {
     Res,
     Hz,
+    Frames, // how many frames a second WinRust's animations may use
     Mute,
     MicMute,
     Orient,

@@ -2,6 +2,7 @@
 //! (split out of main.rs; shares its items through `super::*`).
 
 use super::*;
+use winrust_common::style::FRAME_RATES;
 
 pub(super) fn lang_text() -> String {
     lang!().name().to_string()
@@ -117,9 +118,22 @@ pub(super) fn orient_names() -> [&'static str; 4] {
     [t!("Альбомная", "Landscape", ja: "横", pt: "Paisagem", zh: "横向", es: "Horizontal", de: "Querformat", fr: "Paysage", tr: "Yatay", tw: "橫向"), t!("Книжная", "Portrait", ja: "縦", pt: "Retrato", zh: "纵向", es: "Vertical", de: "Hochformat", tr: "Dikey", tw: "直向"), t!("Альбомная (перевёрнутая)", "Landscape (flipped)", ja: "横 (反転)", pt: "Paisagem (invertida)", zh: "横向（翻转）", es: "Horizontal (volteada)", de: "Querformat (umgedreht)", fr: "Paysage (retourné)", tr: "Yatay (ters)", tw: "橫向（翻轉）"), t!("Книжная (перевёрнутая)", "Portrait (flipped)", ja: "縦 (反転)", pt: "Retrato (invertido)", zh: "纵向（翻转）", es: "Vertical (volteada)", de: "Hochformat (umgedreht)", fr: "Portrait (retourné)", tr: "Dikey (ters)", tw: "直向（翻轉）")]
 }
 
+/// How many frames a second WinRust's animations may use.
+pub(super) fn frames_text() -> String {
+    frames_name(winrust_common::style::frame_rate())
+}
+
+fn frames_name(limit: u8) -> String {
+    if limit == 0 {
+        t!("Как у дисплея", "Match the display", ja: "ディスプレイに合わせる", pt: "Igual à tela", zh: "与显示器一致", cs: "Podle displeje", es: "Igual que la pantalla", de: "Wie der Bildschirm", fr: "Comme l’écran", tr: "Ekranla aynı", tw: "與顯示器一致", ko: "디스플레이와 동일").into()
+    } else {
+        tf!("До {} кадров/с", "Up to {} fps", ja: "最大 {} fps", pt: "Até {} fps", zh: "最高 {} fps", cs: "Až {} fps", es: "Hasta {} fps", de: "Bis zu {} fps", fr: "Jusqu’à {} ips", tr: "En fazla {} fps", tw: "最高 {} fps", ko: "최대 {}fps", limit)
+    }
+}
+
 /// Rows whose value is picked from a list (the others act on a click). Screen modes need a second screen.
 pub(super) fn listed(op: Op) -> bool {
-    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::Look(_) | Op::LiveScreen)
+    matches!(op, Op::Res | Op::Hz | Op::Frames | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::Look(_) | Op::LiveScreen)
         || (matches!(op, Op::Topology) && display::connected() > 1)
 }
 
@@ -138,6 +152,10 @@ pub(super) fn choices(op: Op) -> Option<(Vec<String>, Option<usize>)> {
             let (modes, c) = (display::modes(), display::current()?);
             let r = display::rates_at(&modes, c);
             (r.iter().map(|h| format!("{h} Hz")).collect(), r.iter().position(|&h| h == c.hz))
+        }
+        Op::Frames => {
+            let cur = winrust_common::style::frame_rate();
+            (FRAME_RATES.iter().map(|&v| frames_name(v)).collect(), FRAME_RATES.iter().position(|&v| v == cur))
         }
         Op::Orient => (orient_names().iter().map(|s| s.to_string()).collect(), display::orientation().map(|o| o as usize)),
         Op::Scale => {
@@ -183,6 +201,12 @@ pub(super) unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
                 if hz != c.hz && display::apply(display::Mode { hz, ..c }, false) {
                     confirm();
                 }
+            }
+        }
+        (Op::Frames, _) => {
+            // the other programs read it again within a second
+            if FRAME_RATES.get(i).is_some_and(|&v| winrust_common::style::try_set_frame_rate(v).is_err()) {
+                look::write_denied_note();
             }
         }
         (Op::Orient, _) if display::orientation() != Some(i as u32) && display::set_orientation(i as u32, false) => confirm(),
