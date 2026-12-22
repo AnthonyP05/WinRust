@@ -1056,23 +1056,7 @@ pub(super) unsafe fn show_tip(s: String, cx: i32, buttons: bool) -> bool {
             SetWindowRgn(tw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
         }
         mac_glass(tw);
-        let bar = BAR.load(Relaxed) as HWND;
-        let at_bottom_bar = !vert() && !at_top();
-        let bar_visible = !bar.is_null()
-            && IsWindowVisible(bar) != 0
-            && (!mac_dock() || BAR_P.get() > 0.0)
-            && bar_off() < bar_h();
-        let (x, y) = vol_osd_pos(
-            GetSystemMetrics(SM_CXSCREEN),
-            GetSystemMetrics(SM_CYSCREEN),
-            w,
-            h,
-            at_bottom_bar,
-            bar_visible,
-            bar_top() + bar_off(),
-            sc(12),
-            sc(48),
-        );
+        let (x, y) = osd_at(w, h);
         SetWindowPos(tw, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         InvalidateRect(tw, null(), 0);
         return true;
@@ -1093,6 +1077,48 @@ pub(super) unsafe fn show_tip(s: String, cx: i32, buttons: bool) -> bool {
     place_tip(tw, w, h, cx, 8);
     InvalidateRect(tw, null(), 1);
     true
+}
+
+/// Where the volume readout `w`×`h` goes now.
+unsafe fn osd_at(w: i32, h: i32) -> (i32, i32) {
+    let bar = BAR.load(Relaxed) as HWND;
+    let at_bottom_bar = !vert() && !at_top();
+    let bar_visible = !bar.is_null()
+        && IsWindowVisible(bar) != 0
+        && (!mac_dock() || BAR_P.get() > 0.0)
+        && bar_off() < bar_h();
+    vol_osd_pos(GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), w, h, at_bottom_bar, bar_visible, bar_top() + bar_off(), sc(12), sc(48))
+}
+
+/// The bar slides in or out: what stands above it (a screenshot's notice, a tip, the volume readout) goes along. `raise`:
+/// the bar has just come back, on top of every window, and so on top of a notice that was shown while it was away.
+pub(super) unsafe fn tip_follows(raise: bool) {
+    let (tw, mut r): (HWND, RECT) = (TIPWND.get(), zeroed());
+    if tw.is_null() || IsWindowVisible(tw) == 0 || GetWindowRect(tw, &mut r) == 0 {
+        return;
+    }
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    let y = if vert() {
+        r.top
+    } else if TIP_VOL_OSD.get() {
+        osd_at(w, h).1
+    } else {
+        tip_y(h).1
+    };
+    if raise || y != r.top {
+        SetWindowPos(tw, HWND_TOPMOST, r.left, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | if raise { 0 } else { SWP_NOZORDER });
+    }
+}
+
+/// The pointer is on a screenshot's notice above a bar that is up. The bar stays then: the notice would go down with it,
+/// away from under a pointer on its way to one of the buttons.
+pub(super) unsafe fn tip_holds(pt: POINT) -> bool {
+    let (tw, mut r): (HWND, RECT) = (TIPWND.get(), zeroed());
+    BAR_P.get() > 0.0
+        && shot::notice_on()
+        && IsWindowVisible(tw) != 0
+        && GetWindowRect(tw, &mut r) != 0
+        && pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
 }
 
 /// The notice's bar laid out and set in place over the bar, one horizontal line for what it shows now.
@@ -1127,16 +1153,22 @@ unsafe fn place_tip(tw: HWND, w: i32, h: i32, cx: i32, rad: i32) {
         SetWindowPos(tw, HWND_TOPMOST, side_x(w), y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         return;
     }
+    let (resting, y) = tip_y(h);
+    let x = if resting { ml + (mw - w) / 2 } else { (cx - w / 2).min(ml + mw - w - sc(4)).max(ml + sc(4)) };
+    SetWindowPos(tw, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+/// The top of a popup `h` high beside a horizontal bar, wherever that is in its slide. True with it: the dock is down.
+unsafe fn tip_y(h: i32) -> (bool, i32) {
+    let (mt, mh) = (crate::barmon::top(), crate::barmon::height());
     // The dock is down (over an app that fills the screen, or a film): a readout over where its symbol would be hangs
     // in mid-air. It keeps to what is on screen then: the notch, or the screen's edge.
     let bar = BAR.load(Relaxed) as HWND;
     let up = !mac_dock() || (IsWindowVisible(bar) != 0 && BAR_P.get() > 0.0);
     if let Some(y) = tip_resting_y(up, shelf::top(), mt + mh, h, sc(6)) {
-        SetWindowPos(tw, HWND_TOPMOST, ml + (mw - w) / 2, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        return;
+        return (true, y);
     }
-    let x = (cx - w / 2).min(ml + mw - w - sc(4)).max(ml + sc(4));
-    SetWindowPos(tw, HWND_TOPMOST, x, if at_top() { mt + bar_h() - bar_off() + sc(6) } else { bar_top() + bar_off() - h - sc(6) }, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    (false, if at_top() { mt + bar_h() - bar_off() + sc(6) } else { bar_top() + bar_off() - h - sc(6) })
 }
 
 /// The pointer is still about where the switcher found it: a hand resting on the mouse while typing Alt+Tab nudges it a
@@ -1172,6 +1204,54 @@ pub(super) unsafe fn hide_tip(bar: HWND) {
     if !tw.is_null() && IsWindowVisible(tw) != 0 {
         liquid::forget(tw);
         ShowWindow(tw, SW_HIDE);
+    }
+}
+
+// The real slide with stand-ins for the bar and the notice (never drawn, so nothing is seen): a notice that came up while the
+// bar was away stands above it when it is back, and in front.
+#[cfg(test)]
+#[test]
+#[ignore = "moves windows on the live desktop; needs auto-hide on"]
+fn a_notice_goes_along_with_the_bar() {
+    unsafe {
+        init_dpi_awareness();
+        barmon::apply();
+        apply_main_scale(main_bar_scale());
+        assert!(i18n::style::autohide() && !vert() && !at_top());
+        let window = |w, h| CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT, wide("STATIC").as_ptr(), null(), WS_POPUP, 0, 0, w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+        let (bar, tip) = (window(800, bar_h()), window(300, 60));
+        BAR.store(bar as isize, Relaxed);
+        TIPWND.set(tip);
+        DESK_HIDE.store(true, Relaxed);
+        BAR_P.set(0.0);
+        let at = |w| { let mut r: RECT = zeroed(); GetWindowRect(w, &mut r); r };
+        let screen = barmon::top() + barmon::height();
+        place_tip(tip, 300, 60, barmon::left() + 400, 8);
+        assert!(at(tip).bottom <= screen && at(tip).bottom > screen - sc(12), "at the screen's edge while the bar is away");
+        let go = |hide| {
+            DESK_HIDE.store(hide, Relaxed);
+            bar_anim(bar);
+            while bar_sliding() {
+                bar_step(bar);
+                if IsWindowVisible(bar) != 0 {
+                    assert!(at(tip).bottom <= at(bar).top, "never behind it");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(4));
+            }
+        };
+        go(false);
+        assert_eq!(at(tip).bottom + sc(6), bar_top());
+        let mut above = GetWindow(bar, GW_HWNDPREV);
+        while !above.is_null() && above != tip {
+            above = GetWindow(above, GW_HWNDPREV);
+        }
+        assert_eq!(above, tip, "in front of the bar");
+        go(true);
+        assert!(at(tip).bottom <= screen && at(tip).bottom > screen - sc(12));
+        BAR_P.set(1.0);
+        edgeline::update();
+        winrust_common::pace::stop(bar, 4);
+        for w in [bar, tip] { DestroyWindow(w); }
     }
 }
 

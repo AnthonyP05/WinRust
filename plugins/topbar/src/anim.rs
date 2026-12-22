@@ -244,6 +244,7 @@ pub(super) unsafe fn bar_step(hwnd: HWND) {
         // for no reason (the flicker reports). Sliding away never raises it.
         SetWindowPos(hwnd, HWND_TOPMOST, px, py, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | if shown && !FULLSCREEN.load(Relaxed) { 0 } else { SWP_NOZORDER });
         slide.last_pos = Some((px, py));
+        tip_follows(shown);
     }
     if shown {
         InvalidateRect(hwnd, null(), 0); // its picture is from before it left
