@@ -2251,6 +2251,20 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                         run_act(enter_target(hw), zeroed(), 0);
                         return 0;
                     }
+                } else if c == 22 {
+                    // Ctrl+V: the search field is owner-drawn, so no EDIT control ever receives WM_PASTE
+                    let mut clip = None;
+                    for _ in 0..3 {
+                        clip = unsafe { crate::hist::get_text_capped(hw, 256) };
+                        if clip.is_some() { break }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    if let Some(clip) = clip {
+                        if ime::query_paste(&clip) {
+                            CHOSEN.set(false);
+                            query_changed(hw);
+                        }
+                    }
                 } else {
                     if ime::query_char(c) {
                         CHOSEN.set(false);
