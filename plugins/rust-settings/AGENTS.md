@@ -26,4 +26,7 @@ Painting: call `changed(hwnd)` when a value or the page changed, `redraw(hwnd, p
 the values as read (asking Windows for a page of them can take 8 ms, drawing it takes 1). What moves goes through `home::FX`: wrapped in
 `within(area, ...)` only `area` is drawn again for each frame, else the whole window. Do not call `InvalidateRect` directly.
 
+While only the scroll of a page moves, the window copies its own rows (`BitBlt` from its DC to itself, which stays on the graphics card) and
+`paint` sends just the rows that came into view. Sending all of them each frame costs the graphics card about three times as much.
+
 A page that has no own implementation opens Windows' Settings page (`common::settings`), which works only while Explorer is the shell.

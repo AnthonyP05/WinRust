@@ -75,5 +75,7 @@ real measurement (`scripts\bench.ps1`). The note about the unsigned exe and Smar
   for one per frame.
 - The back buffer is a DIB section. A `CreateCompatibleBitmap` lies on the graphics card, and GDI+, icons and the texts read every
   rectangle back from there: the same frame took up to three times as long.
+- Sending that buffer to the window is what a frame costs the graphics card (it shows up under csrss.exe). What only moves is copied
+  inside the window (`BitBlt` from its DC to itself, see `paint` in `rust-settings/src/draw.rs`); send only what is new.
 - Reading values from Windows in a painter costs more than drawing them (a page of Settings: 8 ms against 1). Read them when they
   change, not once per frame.

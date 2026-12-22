@@ -195,6 +195,10 @@ pub(super) fn redraw_rows(hwnd: HWND) {
     redraw(hwnd, part);
 }
 
+fn same_rect(a: &RECT, b: &RECT) -> bool {
+    (a.left, a.top, a.right, a.bottom) == (b.left, b.top, b.right, b.bottom)
+}
+
 /// Where the rows of a page are (device px).
 fn rows_area(cw: i32, ch: i32, dpi: i32) -> RECT {
     let (l, r) = col(cw, dpi);
@@ -372,7 +376,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         IntersectClipRect(mem, part.left, part.top, part.right, part.bottom); // drawing that is all outside returns at once
         let t = theme();
         home::FX.with_borrow_mut(|f| f.begin());
-        let mut fast = false; // only the scroll moved
+        let mut slid = None; // only the scroll moved: how far the rows went up since the last picture, and where they are
         APP.with_borrow(|a| {
             let p = |v: i32| (v as f64 * (a.dpi as f64 / 96.0)) as i32;
             let rd = |v: i32| if t.square { 0 } else { p(v) };
@@ -403,11 +407,14 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             let shift = SCROLLED.get().filter(|&(page, _)| {
                 same && kept && plain && !a.home && !sec_home && page == a.page && a.pick.is_none() && a.msg.is_none() && a.prompt.is_none() && a.pending == 0 && a.drag.is_none() && a.arr.is_none() && home::FX.with_borrow(|f| f.settled())
             });
-            let shift = shift.map(|(_, was)| scroll - was).filter(|&d| d != 0 && d.abs() < ch - rows_top);
+            let shift = shift.map(|(_, was)| scroll - was).filter(|&d| (d != 0 || scroll != p(target)) && d.abs() < ch - rows_top);
             // no highlight while rows move: half a highlight would travel with the blitted picture
             let hover = a.hover.filter(|_| !a.home && scroll == p(target));
             SCROLLED.set((!a.home && !sec_home && hover.is_none()).then_some((a.page, scroll)));
-            fast = shift.is_some();
+            slid = shift.map(|d| (d, rows));
+            if shift == Some(0) {
+                return; // not a whole pixel further yet: the picture is right as it is
+            }
             // the band of the window that has to be drawn
             let band = match shift {
                 Some(d) => {
@@ -791,7 +798,18 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 }
             }
         });
-        BitBlt(dc, part.left, part.top, part.right - part.left, part.bottom - part.top, mem, part.left, part.top, SRCCOPY);
+        let send = |r: RECT| BitBlt(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, mem, r.left, r.top, SRCCOPY);
+        match slid.filter(|(_, rows)| same_rect(&part, rows)) {
+            Some((0, _)) => {}
+            // the graphics card moves the rows it already has, only what came into view is sent to it
+            Some((d, rows)) => {
+                BitBlt(dc, rows.left, rows.top + (-d).max(0), rows.right - rows.left, rows.bottom - rows.top - d.abs(), dc, rows.left, rows.top + d.max(0), SRCCOPY);
+                send(if d > 0 { RECT { top: rows.bottom - d, ..rows } } else { RECT { bottom: rows.top - d, ..rows } });
+            }
+            None => {
+                send(part);
+            }
+        }
         SelectObject(mem, old);
         DeleteDC(mem);
         EndPaint(hwnd, &ps);
@@ -800,7 +818,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             winrust_common::pace::start(hwnd, FRAME_TIMER);
         } else {
             winrust_common::pace::stop(hwnd, FRAME_TIMER);
-            if fast {
+            if slid.is_some() {
                 // a scroll that has just stopped gets one full frame (the row under the pointer)
                 SCROLLED.set(None);
                 redraw_rows(hwnd);

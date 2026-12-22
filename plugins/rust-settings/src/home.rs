@@ -163,7 +163,8 @@ impl Fx {
         v
     }
     pub(super) fn scroll(&mut self, target: i32) -> i32 {
-        self.scroll = self.step(self.scroll, target as f32, 14.0);
+        // the last half pixel cannot be seen, but would take as many frames as all the way before it
+        self.scroll = if (target as f32 - self.scroll).abs() < 0.5 { target as f32 } else { self.step(self.scroll, target as f32, 14.0) };
         self.scroll.round() as i32
     }
     /// How far (logical px) a wheel step of `delta` scrolls; touchpads send many tiny ones, so fractions add up.
@@ -461,6 +462,18 @@ mod tests {
         assert_eq!(fx.tile(11, true), (1.0, 0.0));
         assert_eq!(fx.tile(15, false), (0.0, 0.0));
         assert_eq!(fx.tiles.len(), 16);
+    }
+
+    #[test]
+    fn a_scroll_ends_with_its_last_visible_pixel() {
+        let mut fx = Fx { dt: 1.0 / 240.0, ..Fx::default() };
+        let mut frames = 0;
+        while { (fx.moving, frames) = (false, frames + 1); fx.scroll(100) != 100 } {
+            assert!(fx.moving());
+        }
+        fx.moving = false;
+        assert_eq!(fx.scroll(100), 100);
+        assert!(!fx.moving() && (60..110).contains(&frames), "{frames}");
     }
 
     #[test]
