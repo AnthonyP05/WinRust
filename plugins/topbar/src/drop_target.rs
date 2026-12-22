@@ -14,7 +14,7 @@ use windows::{
         Foundation::{POINT, POINTL, HWND},
         Graphics::Gdi::ScreenToClient,
         System::{
-            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, TYMED_HGLOBAL},
+            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL},
             Ole::{CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, OleInitialize, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop},
             SystemServices::MODIFIERKEYS_FLAGS,
         },
@@ -83,8 +83,7 @@ unsafe fn hdrop_paths(o: Option<&IDataObject>) -> Vec<String> {
     let Some(o) = o else { return vec![] };
     let fmt = FORMATETC { cfFormat: CF_HDROP.0, ptd: null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
     if o.QueryGetData(&fmt).is_err() { return vec![]; } // no files: the drop cursor says so already during the drag
-    let mut med: STGMEDIUM = zeroed();
-    if o.GetData(&fmt).is_err() { return vec![]; }
+    let Ok(mut med) = o.GetData(&fmt) else { return vec![] };
     let hd = HDROP(med.u.hGlobal.0);
     let mut out = Vec::new();
     for i in 0..DragQueryFileW(hd, u32::MAX, None) {
@@ -261,10 +260,12 @@ thread_local! {
 /// the WM_DROPFILES path, which is kept alive below either way.
 pub(crate) unsafe fn install(bar: *mut std::ffi::c_void) {
     let _ = OleInitialize(None);
-    let helper: Option<IDropTargetHelper> = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok();
-    let t: IDropTarget = BarDropT { bar: bar as isize, helper }.into();
-    if RegisterDragDrop(HWND(bar), &t).is_ok() {
-        INSTALLED.set(true);
+    // Not on an elevated bar: registering works there, but Windows keeps the drags of normal-rights apps from the target,
+    // and a window that has one gets no WM_DROPFILES in its place.
+    if !winrust_common::proc::elevated() {
+        let helper: Option<IDropTargetHelper> = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok();
+        let t: IDropTarget = BarDropT { bar: bar as isize, helper }.into();
+        INSTALLED.set(RegisterDragDrop(HWND(bar), &t).is_ok());
     }
     // The fallback stays on no matter how the registration went: drops that carry no OLE (an elevated bar
     // refuses OLE drags from normal-rights apps) still arrive as WM_DROPFILES, and an elevated bar hears
@@ -347,6 +348,7 @@ pub(crate) unsafe fn poll(bar: windows_sys::Win32::Foundation::HWND) {
     }
     match under {
         Some((w, is_second)) => {
+            raise_drag_picture();
             let h = if is_second {
                 second::button_at_cursor(w)
             } else {
@@ -422,4 +424,18 @@ unsafe fn cancel_check() {
     }
     keybd_event(VK_ESCAPE as u8, 0, 0, 0);
     keybd_event(VK_ESCAPE as u8, 0, KEYEVENTF_KEYUP, 0);
+}
+
+/// The shell's own data object for a file, as a file manager's drag carries it.
+#[cfg(test)]
+#[test]
+fn a_drag_tells_its_files() {
+    use windows::{Win32::{System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx}, UI::Shell::{BHID_DataObject, IShellItem, SHCreateItemFromParsingName}}, core::HSTRING};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let exe = std::env::current_exe().unwrap().to_string_lossy().to_string();
+        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(&exe), None).unwrap();
+        let data: IDataObject = item.BindToHandler(None, &BHID_DataObject).unwrap();
+        assert_eq!(hdrop_paths(Some(&data)).iter().map(|p| p.to_lowercase()).collect::<Vec<_>>(), [exe.to_lowercase()]);
+    }
 }
