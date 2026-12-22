@@ -89,7 +89,6 @@ fn load_of_the_timers() {
         cost("refresh_discord", r, 1.0, || refresh_discord());
         cost("bar_x_w", r, 1.0, || _ = bar_x_w());
         cost("view_sig", r, 1.0, || _ = view_sig());
-        cost("sync_host", r, 1.0, || sync_host());
         edgeline_off();
         DestroyWindow(bar);
     }
@@ -178,10 +177,10 @@ fn load_of_a_picture() {
             paint(bar);
         });
         println!("  drawn as a whole: {} of them", paint::PICTURES.get() - whole);
-        // a whole fade at 240 pictures a second, as the pointer or another active app starts one: both ways to draw it
+        // whole fades at 240 pictures a second, from one button to the next, as another active app starts them: both ways to draw them
         for whole in [true, false] {
             let (mut n, c) = (0, cycles());
-            for hot in [2, NONE, 2, NONE, 2, NONE] {
+            for hot in [2, 3, 2, 3, 2, 3] {
                 HOT.set(hot);
                 InvalidateRect(bar, null(), 0);
                 paint(bar);
