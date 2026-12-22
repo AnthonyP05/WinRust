@@ -246,14 +246,23 @@ pub(super) fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+/// The security a Wi-Fi profile can be made for from just a password, as the XML authentication name. None for
+/// enterprise networks (WPA/WPA2/WPA3-Enterprise, the 192-bit one included) and anything unknown: those need a
+/// username, a certificate or a server check that only Windows' own Wi-Fi settings ask for (#1339).
+pub(super) fn join_auth(auth: i32) -> Option<&'static str> {
+    match auth {
+        1 => Some("open"),
+        4 => Some("WPAPSK"),
+        7 => Some("WPA2PSK"),
+        9 => Some("WPA3SAE"),
+        _ => None,
+    }
+}
+
 /// Saves a profile for a new network and connects. shortcut: only open and WPA/WPA2/WPA3 personal (password) networks; enterprise ones go to Windows settings.
 pub(super) unsafe fn wifi_join(n: &Net, pass: &str) {
-    let (auth, key) = match n.auth {
-        1 => ("open", String::new()),
-        4 => ("WPAPSK", pass.into()),
-        7 => ("WPA2PSK", pass.into()),
-        _ => ("WPA3SAE", pass.into()),
-    };
+    let Some(auth) = join_auth(n.auth) else { return }; // enterprise: only Windows' own settings can join it
+    let key = if auth == "open" { String::new() } else { pass.into() };
     let sec = if auth == "open" {
         "<authEncryption><authentication>open</authentication><encryption>none</encryption><useOneX>false</useOneX></authEncryption>".to_string()
     } else {
@@ -354,5 +363,18 @@ mod tests {
         assert!(a.contains("41FE") && b.contains("41FF"), "{a} {b}");
         assert_eq!(ssid_hex(&[0x41, 0xFE]), "41FE");
         assert_eq!(ssid_label(b""), "");
+    }
+
+    #[test]
+    fn only_personal_networks_are_joined_from_a_password() {
+        // open (no password), WPA, WPA2 and WPA3 personal build a profile themselves
+        assert_eq!(join_auth(1), Some("open"));
+        assert_eq!(join_auth(4), Some("WPAPSK"));
+        assert_eq!(join_auth(7), Some("WPA2PSK"));
+        assert_eq!(join_auth(9), Some("WPA3SAE"));
+        // WEP has no passphrase, and enterprise (WPA, WPA2, WPA3, 192-bit) needs what Windows settings asks for (#1339)
+        for a in [2, 3, 5, 6, 8, 10, 11, 0, -1] {
+            assert_eq!(join_auth(a), None, "auth {a}");
+        }
     }
 }
