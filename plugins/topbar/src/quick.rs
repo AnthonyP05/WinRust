@@ -50,6 +50,18 @@ pub fn refresh() {
     });
 }
 
+/// "Do not disturb": the bar shows no notification pop-ups (the switch of its settings), and does not look for any either.
+pub fn dnd() -> bool {
+    crate::opt(crate::Opt::NoToasts) != 0
+}
+
+pub fn set_dnd(on: bool) {
+    if !on {
+        crate::notif::skip_missed(); // what came meanwhile is under the calendar, it does not pop up now
+    }
+    crate::set_opt(crate::Opt::NoToasts, on as u32);
+}
+
 /// Whether Windows refused the last radio switch, and forgets it: the panel reports it once. The panel also calls it when it
 /// opens, to drop a refusal that arrived while no panel was open to show it.
 pub fn take_radio_denied() -> bool {

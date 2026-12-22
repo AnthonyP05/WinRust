@@ -141,7 +141,7 @@ pub(super) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
             };
             text(dc, glyph, *rc, ink, DT_CENTER);
         }
-        // footer: the battery in a pill, the settings gear in a circle
+        // footer: the battery in a pill, the input language beside it, the settings gear (when asked for) in a circle
         let (pct, ac) = BAT.get();
         if pct >= 0 {
             let pill = r(16, h - 48, 102, h - 12);
@@ -151,12 +151,19 @@ pub(super) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
             SelectObject(dc, f_semi);
             text(dc, &format!("{pct}%"), r(54, h - 48, 98, h - 12), pal().text, DT_LEFT);
         }
-        let gear = r(w - 54, h - 50, w - 14, h - 10);
-        let hg = over == Some(Act::Settings("ms-settings:"));
-        panel(dc, gear, card, edge(card), sc(40));
-        g(Act::Settings("ms-settings:"), inset(gear, 1), card, if hg { mix(card, pal().accent, 0.18) } else { mix(card, pal().text, 0.08) }, sc(38));
-        SelectObject(dc, f_glyph);
-        text(dc, "\u{E713}", gear, if hg { pal().accent } else { pal().text }, DT_CENTER);
+        for (rc, a) in foot_rects(w, h) {
+            panel(dc, rc, card, edge(card), sc(36));
+            g(a, inset(rc, 1), card, mix(card, pal().text, 0.08), sc(34));
+            SelectObject(dc, f_glyph);
+            if a != Act::Lang {
+                text(dc, "\u{E713}", rc, if hot(a) { pal().accent } else { pal().text }, DT_CENTER);
+                continue;
+            }
+            text(dc, "\u{E775}", RECT { left: rc.left + sc(8), right: rc.left + sc(40), ..rc }, mix(pal().dim, pal().text, 0.5), DT_CENTER);
+            text(dc, "\u{E76C}", RECT { left: rc.right - sc(36), right: rc.right - sc(8), ..rc }, pal().dim, DT_CENTER);
+            SelectObject(dc, f_txt);
+            QUICK_LANG.with_borrow(|name| text(dc, name, RECT { left: rc.left + sc(44), right: rc.right - sc(40), ..rc }, pal().text, DT_LEFT | DT_END_ELLIPSIS));
+        }
 }
 
 pub(super) unsafe fn paint_cal(dc: HDC, w: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_title: HFONT, f_semi: HFONT, f_gs: HFONT, f_label: HFONT) {
@@ -894,22 +901,6 @@ pub(super) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT
     SelectObject(dc, f_glyph);
     text(dc, "\u{E765}", kr, if hot(ka) { pal().text } else { pal().dim }, DT_CENTER);
     SelectObject(dc, f_txt);
-
-    // Optional mod store banner
-    if store_on() {
-        let (sr, sa) = (r(20, 66, w - 20, 118), Act::Store);
-        let tint = mix(card, pal().accent, 0.16);
-        g(sa, sr, tint, mix(tint, pal().accent, 0.12), sc(12));
-        fill(dc, RECT { left: sr.left, top: sr.top + sc(12), right: sr.left + sc(3), bottom: sr.bottom - sc(12) }, pal().accent, sc(3));
-        SelectObject(dc, f_glyph);
-        text(dc, "\u{E719}", RECT { left: sr.left + sc(14), right: sr.left + sc(46), ..sr }, pal().accent, DT_CENTER);
-        SelectObject(dc, f_txt);
-        text(dc, t!("Магазин модов", "Mod store", ja: "MOD ストア", pt: "Loja de mods", zh: "模组商店", es: "Tienda de mods", de: "Mod-Store", fr: "Boutique de mods", tr: "Mod mağazası", tw: "模組商店"), RECT { left: sr.left + sc(56), top: sr.top + sc(6), right: sr.right - sc(40), bottom: sr.top + sc(28) }, pal().text, DT_LEFT);
-        SelectObject(dc, f_small);
-        text(dc, t!("Фишки от сообщества, проверенные модератором", "Features from the community, checked by a moderator", ja: "コミュニティ製の機能、モデレーター確認済み", pt: "Recursos da comunidade, verificados por um moderador", zh: "社区制作的功能，经审核员审核", es: "Funciones de la comunidad, revisadas por un moderador", de: "Funktionen aus der Community, von einem Moderator geprüft", fr: "Fonctionnalités proposées par la communauté et vérifiées par un modérateur", tr: "Topluluk özellikleri, moderatör kontrolünden geçmiş", tw: "社群製作的功能，經審核員審查"), RECT { left: sr.left + sc(56), top: sr.top + sc(27), right: sr.right - sc(40), bottom: sr.bottom - sc(6) }, pal().dim, DT_LEFT);
-        SelectObject(dc, f_txt);
-        text(dc, "›", RECT { left: sr.right - sc(36), right: sr.right - sc(12), ..sr }, pal().dim, DT_CENTER);
-    }
 
     let active_drag = PIN_DRAG.get().filter(|d| d.active);
     let drag_on = active_drag.is_some();

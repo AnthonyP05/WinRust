@@ -40,10 +40,28 @@ pub(super) fn more(tile: u8) -> Option<Act> {
     }
 }
 
-/// Start's power buttons, left to right: lock, sleep, hibernate (where the PC can), restart, shut down.
-pub(super) fn power_order() -> &'static [u8] {
-    static HIB: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *HIB.get_or_init(winrust_common::power::can_hibernate) { &[0, 1, 4, 2, 3] } else { &[0, 1, 2, 3] }
+/// The power buttons Start can have, left to right: lock, sleep, hibernate (where the PC can), restart, shut down.
+pub(crate) fn power_all() -> &'static [u8] {
+    if crate::hibernates() { &[0, 1, 4, 2, 3] } else { &[0, 1, 2, 3] }
+}
+
+/// The ones it has: all but those switched off in the bar's settings.
+pub(super) fn power_order() -> Vec<u8> {
+    power_left(power_all(), crate::opt(crate::Opt::StartPowerOff))
+}
+
+/// `all` without the buttons whose bit is set in `off`.
+fn power_left(all: &[u8], off: u32) -> Vec<u8> {
+    all.iter().copied().filter(|&p| off & 1 << p == 0).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn start_goes_without_the_power_buttons_switched_off() {
+    let all = [0, 1, 4, 2, 3];
+    assert_eq!(power_left(&all, 0), all); // nothing stored: every one
+    assert_eq!(power_left(&all, 1 << 2 | 1 << 4), [0, 1, 3]);
+    assert!(power_left(&all, 0b1_1111).is_empty());
 }
 
 /// A power button's icon and what it is called.

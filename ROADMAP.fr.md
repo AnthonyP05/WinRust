@@ -92,7 +92,7 @@ Chaque élément indique le niveau de vérification : **tests** (tests unitaires
 - Paramètres ouverts sans Explorer ; Win+R, Win+X et recherche Démarrer fonctionnent via composants dédiés. *compilé, installé ; touches non vérifiées*
 - Communauté : chinois simplifié (#104), touche Win ignorée (#119), aperçus nets (#128), jeton utilisateur (#114).
 
-- **Boutique de mods (#39)** : fenêtre dédiée, épinglée en haut de Démarrer et accessible via `mods` ; cartes Installer/Supprimer, onglets, recherche. Mods : commandes, raccourcis, démarrage (`.txt`) et scripts (`.rhai`, Rhai sandboxé, sans programmes/fichiers/réseau/imports, limite d’opérations). Signature SHA-256 des mods validés via `scripts\sign-mods.ps1`, `mods/verified.txt` + `.sig` ; WinRust rejette les octets modifiés. CI vérifie catalogue et scripts. *compilé, tests ; non essayé sur système réel, nécessite `mods/` sur main*
+- **Boutique de mods (#39)** : fenêtre dédiée, accessible via `mods` ; cartes Installer/Supprimer, onglets, recherche. Mods : commandes, raccourcis, démarrage (`.txt`) et scripts (`.rhai`, Rhai sandboxé, sans programmes/fichiers/réseau/imports, limite d’opérations). Signature SHA-256 des mods validés via `scripts\sign-mods.ps1`, `mods/verified.txt` + `.sig` ; WinRust rejette les octets modifiés. CI vérifie catalogue et scripts. *compilé, tests ; non essayé sur système réel, nécessite `mods/` sur main*
 
 ### Installateur
 - Un `plugin-launcher.exe` contient tous les modules (décompressés dans Program Files, pas `%TEMP%`), CRT statique, fenêtre Win32/GDI sombre. *exécuté*

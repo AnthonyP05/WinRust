@@ -65,6 +65,7 @@ enum Act {
     NetOff(usize), // Disconnect of network i (shown on the connected row's hover)
     Ctx(u8), // an item of the Wi-Fi panel's right-click menu
     Settings(&'static str),
+    Lang, // quick settings' foot: the input language and its list
     Menu(u8),
     MenuClose(u8), // the × of a closable menu row
     MenuHead, // the menu's header when the caller gave it an action (#713)
@@ -88,7 +89,6 @@ enum Act {
     PowerNo,     // ...and no
     Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
     Keyboard,   // the on-screen keyboard button in the Start search field
-    Store,      // the mod store banner, always at the top of Start
     Fav(usize), // a favourite of Start's quick access row (macOS style): index into APPS
     Link(u8),   // a place or a tool at the right of Start (macOS style): index into START_LINKS
 }
@@ -191,6 +191,7 @@ thread_local! {
     static NET_READ: RefCell<ReadSlot<NetworkSnapshot>> = const { RefCell::new(ReadSlot::new()) };
     static QUICK_READ: RefCell<ReadSlot<QuickState>> = const { RefCell::new(ReadSlot::new()) };
     static BRIGHT_READ: RefCell<ReadSlot<i32>> = const { RefCell::new(ReadSlot::new()) };
+    static QUICK_LANG: RefCell<String> = const { RefCell::new(String::new()) }; // the input language as the panel opened: nothing changes it but this panel's own list
     static QUICK_CACHE: Cell<QuickState> = const { Cell::new(QuickState { access: false, saver: false, night_light: None, night_k: 0 }) };
     static BT_DEVS: RefCell<Vec<BtDev>> = const { RefCell::new(Vec::new()) };
     static BT_ON: Cell<Option<bool>> = const { Cell::new(None) };
@@ -498,7 +499,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 v.push((r(QM, y + 4, QM + 32, y + 36), Act::Mute));
                 v.push((row(y), Act::VolSlide));
                 v.push((out_row(w, y + 44), Act::Outputs));
-                v.push((r(w - QM - 36, h - QM - 36, w - QM, h - QM), Act::Settings("ms-settings:")));
+                v.extend(foot_rects(w, h));
                 return v;
             }
             let mut y = sl_top();
@@ -510,7 +511,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             v.push((r(64, y, w - 64, y + 40), Act::VolSlide));
             v.push((r(w - 60, y, w - 24, y + 40), Act::Mixer));
             v.push((r(24, y + 44, w - 24, y + 44 + OUTPUT_H), Act::Outputs));
-            v.push((r(w - 54, h - 50, w - 14, h - 10), Act::Settings("ms-settings:")));
+            v.extend(foot_rects(w, h));
             v
         }
         Kind::Cal => {
@@ -632,9 +633,6 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 }
                 nodes_v
             };
-            if store_on() {
-                v.push((r(20, 66, w - 20, 118), Act::Store));
-            }
             if crate::mac() {
                 v.push((r(12, h - 54, (w - 16 - power_order().len() as i32 * 44 - 12).min(12 + 220), h - 10), Act::Settings("ms-settings:yourinfo"))); // who is signed in
             }
@@ -1217,6 +1215,7 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
             }
             Kind::Quick => {
                 read_volume();
+                QUICK_LANG.set(crate::app_language());
                 // a refusal that came back after the last panel closed is old news: do not open Settings for it now
                 crate::quick::take_radio_denied();
                 crate::quick::refresh();
@@ -1491,10 +1490,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         Act::WifiSwitch => wifi_radio(WIFI.get() < 0 && NETS.with_borrow(|n| n.is_empty())),
         Act::Tile(i) => match i {
             0 => wifi_radio(WIFI.get() < 0),
-            5 => {
-                close();
-                keys(&[VK_LWIN, VK_CONTROL, b'L' as u16]); // live captions
-            }
+            5 => crate::quick::set_dnd(!crate::quick::dnd()),
             1 => match crate::quick::bluetooth() {
                 Some(on) => crate::quick::set(false, !on),
                 None => {
@@ -1617,17 +1613,15 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             open(&wide(u));
             close();
         }
+        Act::Lang => {
+            let mut pt: POINT = zeroed();
+            GetCursorPos(&mut pt);
+            crate::lang_menu(BAR.load(Relaxed) as HWND, pt.x);
+        }
         Act::Keyboard => touch_keyboard(), // the panel stays open: the keys go to its search field
         Act::Link(i) => {
             link_go(i as usize);
             close();
-        }
-        Act::Store => {
-            if open_store() {
-                close();
-            } else {
-                note(t!("Магазин модов работает вместе с поиском rust-search: установите его в WinRust", "The mod store comes with rust-search: install it from WinRust", ja: "MOD ストアは rust-search と一緒に動作します: WinRust でインストールしてください", pt: "A loja de mods vem com o rust-search: instale-o pela WinRust", zh: "模组商店需要 rust-search：请在 WinRust 中安装", es: "La tienda de mods viene con rust-search: instálalo desde WinRust", de: "Der Mod-Store gehört zu rust-search: Installieren Sie es über WinRust", fr: "La boutique de mods est fournie avec rust-search : installez-le depuis WinRust", tr: "Mod mağazası rust-search ile gelir; WinRust üzerinden yükle", tw: "模組商店隨附於 rust-search：請從 WinRust 安裝"));
-            }
         }
         Act::CalPrev | Act::CalNext => {
             let (mut y, mut m) = CAL.get();
@@ -2658,7 +2652,7 @@ mod tile_tests {
             return; // that style arms the button instead of asking
         }
         CONFIRM.set(-1);
-        for &p in power_order() {
+        for p in power_order() {
             let at = |a| rects(Kind::Start).into_iter().find(|&(_, v)| v == a).unwrap().0;
             let icon = at(Act::Power(p));
             // Only dispatch the icon and Cancel. Never execute the action under test.
@@ -2676,16 +2670,18 @@ mod tile_tests {
     #[test]
     fn visible_order_hides_missing_radios_and_preserves_saved_order() {
         let base = parse_order("");
-        let none = TileCaps { wifi: false, bluetooth: false, airplane: false, hotspot: false, vpn: false };
+        let none = TileCaps { wifi: false, bluetooth: false, airplane: false, hotspot: false, vpn: false, dnd: true };
         let vis = visible_order(base, none);
         assert_eq!(vis, vec![3, 4, 5, 7, 8]);
         assert_eq!(tile_rows_for(vis.len()), 2);
         // Reordering visible tiles preserves hidden IDs so plugging in a USB adapter restores them.
         let reordered = moved(base, 8, 3);
         assert_eq!(visible_order(reordered, none), vec![8, 3, 4, 5, 7]);
-        assert_eq!(visible_order(reordered, TileCaps { wifi: true, bluetooth: false, airplane: true, hotspot: true, vpn: false }), vec![0, 2, 8, 3, 4, 5, 6, 7]);
+        assert_eq!(visible_order(reordered, TileCaps { wifi: true, bluetooth: false, airplane: true, hotspot: true, vpn: false, dnd: true }), vec![0, 2, 8, 3, 4, 5, 6, 7]);
         // the VPN tile shows only where there is a VPN to switch
-        assert_eq!(visible_order(base, TileCaps { wifi: true, bluetooth: true, airplane: true, hotspot: true, vpn: true }), (0..10).collect::<Vec<u8>>());
+        assert_eq!(visible_order(base, TileCaps { wifi: true, bluetooth: true, airplane: true, hotspot: true, vpn: true, dnd: true }), (0..10).collect::<Vec<u8>>());
+        // and "do not disturb" only where the pop-ups are the bar's own
+        assert_eq!(visible_order(base, TileCaps { dnd: false, ..none }), vec![3, 4, 7, 8]);
         assert_eq!(tile_rows_for(10), 4);
         assert_eq!(tile_rows_for(9), 3);
     }
