@@ -19,8 +19,7 @@ pub(crate) fn chosen() -> Option<String> {
 }
 
 fn device_name(mi: &MONITORINFOEXW) -> String {
-    let n = mi.szDevice.iter().position(|&c| c == 0).unwrap_or(mi.szDevice.len());
-    String::from_utf16_lossy(&mi.szDevice[..n])
+    wstr_of(&mi.szDevice)
 }
 
 /// Every monitor, left to right and top to bottom: (GDI name, rectangle, primary).

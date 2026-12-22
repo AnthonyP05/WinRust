@@ -379,12 +379,9 @@ pub(crate) fn dim_chip_rect(sel: Rect, bounds: Rect, top_bar: Rect, scale: f32) 
     Rect { left: in_left, top: in_top, right: in_left + w, bottom: in_top + h }
 }
 
-pub(crate) fn hit_top_bar(layout: &TopBarLayout, pt: (i32, i32)) -> Option<TopAction> {
-    layout.items.iter().find(|(_, r)| r.contains(pt)).map(|(a, _)| *a)
-}
-
-pub(crate) fn hit_sel_bar(layout: &SelBarLayout, pt: (i32, i32)) -> Option<SelAction> {
-    layout.items.iter().find(|(_, r)| r.contains(pt)).map(|(a, _)| *a)
+/// The button under `pt`, of either bar.
+pub(crate) fn hit_item<A: Copy>(items: &[(A, Rect)], pt: (i32, i32)) -> Option<A> {
+    items.iter().find(|(_, r)| r.contains(pt)).map(|(a, _)| *a)
 }
 
 pub(crate) fn top_rect(layout: &TopBarLayout, act: TopAction) -> Option<Rect> {
@@ -495,9 +492,9 @@ mod tests {
         let center_x = (tb.bar.left + tb.bar.right) / 2;
         assert!((center_x - 2880).abs() <= 1);
         for (act, r) in tb.items {
-            assert_eq!(hit_top_bar(&tb, ((r.left + r.right) / 2, (r.top + r.bottom) / 2)), Some(act));
+            assert_eq!(hit_item(&tb.items, ((r.left + r.right) / 2, (r.top + r.bottom) / 2)), Some(act));
         }
-        assert_eq!(hit_top_bar(&tb, (0, 0)), None);
+        assert_eq!(hit_item(&tb.items, (0, 0)), None);
         // nothing overlaps, and each line stands between two buttons
         assert!(tb.items.windows(2).all(|p| p[0].1.right < p[1].1.left));
         assert_eq!(tb.items[5].1.right + 6, tb.bar.right);
@@ -544,7 +541,7 @@ mod tests {
         assert!(sb_low.bar.left >= bounds.left);
 
         for &(act, r) in &sb_low.items {
-            assert_eq!(hit_sel_bar(&sb_low, ((r.left + r.right) / 2, (r.top + r.bottom) / 2)), Some(act));
+            assert_eq!(hit_item(&sb_low.items, ((r.left + r.right) / 2, (r.top + r.bottom) / 2)), Some(act));
         }
     }
 

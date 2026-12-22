@@ -4,7 +4,7 @@
 // lights a tile, so a frame is cheap. App icons are scaled smoothly from hi-res sources by GDI+.
 use super::*;
 use windows_sys::Win32::Graphics::GdiPlus::{
-    ColorAdjustTypeDefault, ColorMatrix, ColorMatrixFlagsDefault, GdipAddPathArc, GdipClosePathFigure, GdipCreateBitmapFromScan0, GdipCreateImageAttributes, GdipCreatePath, GdipDeletePath, GdipDisposeImage,
+    ColorAdjustTypeDefault, ColorMatrix, ColorMatrixFlagsDefault, GdipCreateBitmapFromScan0, GdipCreateImageAttributes, GdipDeletePath, GdipDisposeImage,
     GdipDisposeImageAttributes, GdipDrawImageRectRect, GdipDrawLine, GdipFillPath, GdipSetImageAttributesColorMatrix, GdipSetInterpolationMode, GdipSetPixelOffsetMode, GdipSetSmoothingMode, GpBitmap, GpImage,
     GpImageAttributes, InterpolationModeHighQualityBicubic, PixelOffsetModeHighQuality,
 };
@@ -697,21 +697,13 @@ pub(crate) unsafe fn draw_icon_temp(dc: HDC, ic: HICON, x: f32, y: f32, s: f32) 
     ok
 }
 
-/// A rounded rectangle path (`rad` = corner radius) in `g`.
+/// A rounded rectangle path (`rad` = corner radius).
 unsafe fn round_path(x: f32, y: f32, w: f32, h: f32, rad: f32) -> *mut GpPath {
-    let d = (2.0 * rad).min(w).min(h).max(0.5);
-    let mut path: *mut GpPath = null_mut();
-    GdipCreatePath(FillModeAlternate, &mut path);
-    GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
-    GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
-    GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
-    GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
-    GdipClosePathFigure(path);
-    path
+    gp_round_path(x, y, w, h, (2.0 * rad).min(w).min(h).max(0.5))
 }
 
 fn argb(c: u32, a: f32) -> u32 {
-    ((a.clamp(0.0, 1.0) * 255.0).round() as u32) << 24 | (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255)
+    crate::argb(c, (a.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
 /// A hairline on glass (dividers, separators in panels): solid, a step off the glass.

@@ -322,10 +322,6 @@ fn flip_layout(q: &str) -> String {
 
 static PIN_LAYOUT: Mutex<crate::start_pins::PinLayout> = Mutex::new(crate::start_pins::PinLayout { items: Vec::new() });
 
-fn wstr(w: &[u16]) -> String {
-    String::from_utf16_lossy(&w[..w.iter().position(|&c| c == 0).unwrap_or(w.len())])
-}
-
 pub fn is_open(k: Kind) -> bool {
     FLY.get() == Some(k)
 }

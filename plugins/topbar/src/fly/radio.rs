@@ -77,11 +77,7 @@ pub(crate) fn brightness_fast() -> Option<i32> {
 }
 
 pub(super) fn read_brightness() -> i32 {
-    let ac = unsafe {
-        let mut s: windows_sys::Win32::System::Power::SYSTEM_POWER_STATUS = zeroed();
-        windows_sys::Win32::System::Power::GetSystemPowerStatus(&mut s) != 0 && s.ACLineStatus == 1
-    };
-    lcd_io(0x23_0498, None).map(|b| if ac { b[1] } else { b[2] } as i32).filter(|v| *v <= 100).or_else(|| {
+    brightness_fast().or_else(|| {
         // no answer from the driver: WMI (some panels only show up there)
         crate::wmi::int(r"root\WMI", "SELECT CurrentBrightness FROM WmiMonitorBrightness", "CurrentBrightness")
     }).unwrap_or(-1)

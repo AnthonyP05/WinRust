@@ -66,20 +66,7 @@ unsafe fn desktop_list() -> HWND {
 /// The process owning the list is explorer.exe (WinRust's own desktop draws its icons itself and already knows the
 /// work area).
 unsafe fn is_explorer(hwnd: HWND) -> bool {
-    let mut pid = 0u32;
-    GetWindowThreadProcessId(hwnd, &mut pid);
-    if pid == 0 {
-        return false;
-    }
-    let h = OpenProcess(0x1000, 0, pid); // PROCESS_QUERY_LIMITED_INFORMATION
-    if h.is_null() {
-        return false;
-    }
-    let mut buf = [0u16; 520];
-    let mut n = buf.len() as u32;
-    let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut n) != 0;
-    CloseHandle(h);
-    ok && String::from_utf16_lossy(&buf[..n as usize]).to_lowercase().ends_with("explorer.exe")
+    exe_of(hwnd).ends_with("explorer.exe")
 }
 
 /// The work area the desktop icon list should have: the one the bar reserves while a fixed bar stands on the top

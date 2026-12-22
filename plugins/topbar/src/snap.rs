@@ -8,7 +8,6 @@ thread_local! {
     pub(super) static DRAG_SIZE: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
 }
 
-/// Puts the open, not minimized windows side by side in the work area.
 /// A window dropped with the pointer on the screen edge snaps (Windows 11 style): left / right edge = that half of the monitor's
 /// work area, top edge = maximized. Only resizable windows; without Explorer nothing else does this. While the window is
 /// dragged, snapview shows where it will land (the same rule, snapview::edge_target).
@@ -159,10 +158,6 @@ thread_local! {
     static MINIMIZED_OTHERS: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) }; // what Win+Home minimized (its second press)
 }
 
-fn arr(r: RECT) -> [i32; 4] {
-    [r.left, r.top, r.right, r.bottom]
-}
-
 /// The windows that have a button on the bars (the bar's own filter), front first; never the desktop.
 unsafe fn app_windows() -> Vec<HWND> {
     let mut v: Vec<HWND> = Vec::new();
@@ -181,7 +176,7 @@ unsafe fn work_areas_of(w: HWND) -> Option<([i32; 4], Vec<[i32; 4]>)> {
         let mut mi: MONITORINFO = zeroed();
         mi.cbSize = size_of::<MONITORINFO>() as u32;
         if GetMonitorInfoW(m, &mut mi) != 0 {
-            (*(lp as *mut Vec<[i32; 4]>)).push(arr(mi.rcWork));
+            (*(lp as *mut Vec<[i32; 4]>)).push(rect_to_arr(mi.rcWork));
         }
         1
     }
@@ -192,7 +187,7 @@ unsafe fn work_areas_of(w: HWND) -> Option<([i32; 4], Vec<[i32; 4]>)> {
     }
     let mut all: Vec<[i32; 4]> = Vec::new();
     EnumDisplayMonitors(null_mut(), null(), Some(each), &mut all as *mut _ as LPARAM);
-    Some((arr(mi.rcWork), all))
+    Some((rect_to_arr(mi.rcWork), all))
 }
 
 /// Puts the visible frame of `w` at `target`. Twice: a move onto a monitor with another DPI makes the app resize itself
@@ -204,7 +199,7 @@ unsafe fn place_frame(w: HWND, target: [i32; 4]) {
     for _ in 0..2 {
         let mut wr: RECT = zeroed();
         GetWindowRect(w, &mut wr);
-        let [l, t, r, b] = crate::winkeys::with_border(target, arr(wr), arr(frame(w)));
+        let [l, t, r, b] = crate::winkeys::with_border(target, rect_to_arr(wr), rect_to_arr(frame(w)));
         SetWindowPos(w, null_mut(), l, t, r - l, b - t, SWP_NOZORDER | SWP_NOACTIVATE);
         // let the app finish what the move started (its own resize for the new DPI) before the next pass measures it.
         SendMessageTimeoutW(w, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 200, null_mut());
@@ -243,18 +238,18 @@ unsafe fn arrow(key: usize, shift: bool) {
     let style = GetWindowLongW(w, GWL_STYLE) as u32;
     let sizable = style & WS_THICKFRAME != 0;
     let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(w).max(96) as i32;
-    let state = state_of(IsZoomed(w) != 0, arr(frame(w)), work, 16 * dpi / 96);
+    let state = state_of(IsZoomed(w) != 0, rect_to_arr(frame(w)), work, 16 * dpi / 96);
     if shift {
         // Win+Shift+Left/Right: the same window on the next monitor, maximized stays maximized, a half stays that half
         let Some(next) = neighbour(work, &all, key).map(|i| all[i]) else { return };
         match state {
             State::Maximized => {
                 ShowWindow(w, SW_RESTORE);
-                place_frame(w, crate::winkeys::move_to(arr(frame(w)), work, next));
+                place_frame(w, crate::winkeys::move_to(rect_to_arr(frame(w)), work, next));
                 ShowWindow(w, SW_MAXIMIZE);
             }
             State::Snapped(s) => place_frame(w, slot_rect(s, next)),
-            State::Normal => place_frame(w, crate::winkeys::move_to(arr(frame(w)), work, next)),
+            State::Normal => place_frame(w, crate::winkeys::move_to(rect_to_arr(frame(w)), work, next)),
         }
         return;
     }

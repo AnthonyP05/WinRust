@@ -62,7 +62,7 @@ impl AppEntry {
         let lower = name.to_lowercase();
         let initials: String = lower.split(|c: char| !c.is_alphanumeric()).filter_map(|w| w.chars().next()).collect();
         let pinyin = pinyin_keys(&name);
-        let path_str = wstr(&path);
+        let path_str = wstr_of(&path);
         let is_store = path_str.starts_with("shell:");
         let is_group = path_str.starts_with(GROUP);
         let group = group_of(&path_str).map(str::to_string);
@@ -245,7 +245,6 @@ fn fav_show() -> bool {
 }
 
 /// Whether favourites lead: the query is empty and no list row was explicitly chosen.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn favorites_lead(query_empty: bool, favorites_visible: bool, chosen: bool) -> bool {
     query_empty && favorites_visible && !chosen
 }
@@ -722,7 +721,7 @@ pub(super) use winrust_common::apps::score_pre;
 
 /// How well an app name matches the query (both lower-case): 0 the name starts with it, 1 a word does, 2 the word
 /// initials do ("vsc" = Visual Studio Code), 3 it is somewhere inside; None = no match.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(super) fn score(name: &str, q: &str) -> Option<u8> {
     let initials: String = name.split(|c: char| !c.is_alphanumeric()).filter_map(|w| w.chars().next()).collect();
     score_pre(name, &initials, q, q.chars().count())
@@ -1112,7 +1111,6 @@ pub(super) enum EnterTarget {
 }
 
 /// Enter follows a live hover when the pointer is inside Start, then the selected row; favorites are the untouched default.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn enter_choice(pointer_inside: bool, hover: Option<EnterHover>, chosen: bool, selected: usize, first_favorite: Option<usize>) -> EnterTarget {
     if pointer_inside {
         match hover {

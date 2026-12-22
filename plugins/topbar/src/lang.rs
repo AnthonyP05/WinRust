@@ -106,8 +106,7 @@ fn layout_label(klid: &str) -> Option<String> {
         let mut buf = [0u16; 256];
         let src = wide(&indirect);
         if unsafe { SHLoadIndirectString(src.as_ptr(), buf.as_mut_ptr(), buf.len() as u32, null()) } >= 0 {
-            let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-            let s = String::from_utf16_lossy(&buf[..n]);
+            let s = wstr_of(&buf);
             if !s.is_empty() {
                 return Some(s);
             }

@@ -295,10 +295,6 @@ fn has_controls(h: i32) -> bool {
     h > sc(68)
 }
 
-fn hit(r: &RECT, x: i32, y: i32) -> bool {
-    x >= r.left && x < r.right && y >= r.top && y < r.bottom
-}
-
 fn mmss(ms: i64) -> String {
     let s = (ms / 1000).max(0);
     format!("{}:{:02}", s / 60, s % 60)
@@ -878,8 +874,7 @@ unsafe fn equalizer(dc: HDC, x: i32, mid: i32, phase: f32, c: u32) {
 
 /// An anti-aliased rounded rectangle in `c` (GDI+), whatever the style: the island is always round.
 unsafe fn round_fill(dc: HDC, r: RECT, c: u32, d: f32) {
-    let argb = 0xFF00_0000 | (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255);
-    gp_rounded(dc, r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, d, false, argb);
+    gp_rounded(dc, r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, d, false, argb(c, 255));
 }
 
 /// The pill's shape in white on black: `d` is the corner diameter; a notch keeps square top corners.
@@ -905,20 +900,18 @@ unsafe fn gp_rounded(dc: HDC, x: f32, y: f32, w: f32, h: f32, d: f32, square_top
     GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
     GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
     let d = d.min(w).min(h).max(0.5);
-    let mut path: *mut GpPath = null_mut();
-    GdipCreatePath(FillModeAlternate, &mut path);
-    if square_top {
+    let path = if square_top {
         // straight across the top edge, round at the bottom
+        let mut path: *mut GpPath = null_mut();
+        GdipCreatePath(FillModeAlternate, &mut path);
         windows_sys::Win32::Graphics::GdiPlus::GdipAddPathLine(path, x, y, x + w, y);
         GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
         GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+        GdipClosePathFigure(path);
+        path
     } else {
-        GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
-        GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
-        GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
-        GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
-    }
-    GdipClosePathFigure(path);
+        gp_round_path(x, y, w, h, d)
+    };
     let mut br: *mut GpSolidFill = null_mut();
     GdipCreateSolidFill(argb, &mut br);
     GdipFillPath(g, br as *mut GpBrush, path);
@@ -1004,7 +997,7 @@ unsafe fn button_at(x: i32, y: i32) -> Option<(RECT, Btn)> {
     if !has_controls(hh) {
         return None;
     }
-    buttons(w, hh, media().is_some(), timer, DATE_W.get()).into_iter().find(|(r, _)| hit(r, x, y))
+    buttons(w, hh, media().is_some(), timer, DATE_W.get()).into_iter().find(|(r, _)| pt_in_rect(*r, x, y))
 }
 
 unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
