@@ -96,7 +96,7 @@ pub(super) unsafe fn open_prompt(hwnd: HWND, pr: Prompt) {
         EDIT_PROC.store(SetWindowLongPtrW(ed, GWLP_WNDPROC, edit_proc as *const () as isize), std::sync::atomic::Ordering::Relaxed);
         SetFocus(ed);
         APP.with_borrow_mut(|a| (a.prompt, a.edit, a.msg) = (Some(pr), ed as isize, None));
-        InvalidateRect(hwnd, null(), 0);
+        changed(hwnd);
     }
 }
 
@@ -213,7 +213,7 @@ pub(super) unsafe fn submit_prompt(hwnd: HWND) {
             None => {}
         }
         s.as_bytes_mut().fill(0);
-        InvalidateRect(hwnd, null(), 0);
+        changed(hwnd);
     }
 }
 
@@ -292,6 +292,6 @@ pub(super) unsafe fn wifi_menu(hwnd: HWND, x: i32, y: i32) {
             _ => return,
         }
         SetTimer(hwnd, 2, 1500, None);
-        InvalidateRect(hwnd, null(), 0);
+        changed(hwnd);
     }
 }

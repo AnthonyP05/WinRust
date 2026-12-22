@@ -22,4 +22,8 @@ shell, no strings run as commands.
 | `live.rs` | video wallpapers from the Wallpaper Engine Workshop (played by `plugins/rs-wallpaper`) |
 | `ext.rs`, `menu.rs` | proxy, VPN, disk cleanup; the right-click menu extensions |
 
+Painting: call `changed(hwnd)` when a value or the page changed, `redraw(hwnd, part)` when only the pointer or a scroll did. `redraw` keeps
+the values as read (asking Windows for a page of them can take 8 ms, drawing it takes 1). What moves goes through `home::FX`: wrapped in
+`within(area, ...)` only `area` is drawn again for each frame, else the whole window. Do not call `InvalidateRect` directly.
+
 A page that has no own implementation opens Windows' Settings page (`common::settings`), which works only while Explorer is the shell.

@@ -373,6 +373,7 @@ enum Act {
 }
 
 const MSG_TIMER: usize = 5;
+const FRAME_TIMER: usize = 6; // the next picture of what moves (`pace`)
 const MSG_MS: u32 = 2500;
 
 const WM_NOTE: u32 = 0x8000 + 3; // WM_APP + 3: lParam is a Box<String> for the bottom bar
@@ -398,7 +399,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             if APP.with_borrow(|a| a.page == SHORTCUTS_PAGE) {
                 refresh_page(hwnd);
             } else {
-                InvalidateRect(hwnd, null(), 0);
+                changed(hwnd);
             }
             return 0;
         }
@@ -418,7 +419,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     let (field, e) = if ed != 0 { (ed as HWND, bar(rc.right, rc.bottom, dpi).1) } else { (search, search_rect(rc.right, dpi).1) };
                     MoveWindow(field, e.left, e.top, e.right - e.left, e.bottom - e.top, 1);
                 }
-                InvalidateRect(hwnd, null(), 0); // a changed theme repaints in it
+                changed(hwnd); // a changed theme repaints in it
                 0
             }
             WM_COMMAND if wp & 0xffff == APP_SEARCH as usize && wp >> 16 == EN_CHANGE as usize && lp != 0 && GetDlgItem(hwnd, APP_SEARCH) == lp as HWND => {
@@ -441,7 +442,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 } else {
                     close_prompt(hwnd);
                     APP.with_borrow_mut(|a| a.msg = None);
-                    InvalidateRect(hwnd, null(), 0);
+                    changed(hwnd);
                 }
                 0
             }
@@ -484,7 +485,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 KillTimer(hwnd, MSG_TIMER);
                 let cleared = APP.with_borrow_mut(|a| a.prompt.is_none() && a.connecting.is_none() && a.msg.take().is_some());
                 if cleared {
-                    InvalidateRect(hwnd, null(), 0);
+                    changed(hwnd);
                 }
                 0
             }
@@ -492,15 +493,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 KillTimer(hwnd, 3);
                 if let Some((ssid, ..)) = APP.with_borrow_mut(|a| a.connecting.take()) {
                     APP.with_borrow_mut(|a| a.msg = Some(tf!("«{}» не ответила за 30 с", "\"{}\" did not answer in 30 s", ja: "「{}」が 30 秒以内に応答しませんでした", pt: "\"{}\" não respondeu em 30 s", zh: "“{}”在 30 s 内未响应", es: "«{}» no respondió en 30 s", de: "„{}“ hat nicht innerhalb von 30 s geantwortet", fr: "« {} » n’a pas répondu en 30 s", tr: "\"{}\" 30 saniyede yanıt vermedi", tw: "「{}」在 30 秒內未回應", ssid)));
-                    InvalidateRect(hwnd, null(), 0);
+                    changed(hwnd);
                 }
                 0
             }
-            WM_TIMER if wp == 4 => {
-                if APP.with_borrow(|a| a.pick.as_ref().is_none_or(|pk| pk.t0.elapsed().as_millis() > 220)) {
-                    KillTimer(hwnd, 4);
-                }
-                InvalidateRect(hwnd, null(), 0);
+            WM_TIMER if wp == FRAME_TIMER => {
+                next_frame(hwnd);
                 0
             }
             WM_MOUSEWHEEL if APP.with_borrow(|a| a.pick.is_some()) => {
@@ -512,14 +510,14 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         pk.top = if up { pk.top.saturating_sub(1) } else { (pk.top + 1).min(max) };
                     }
                 });
-                InvalidateRect(hwnd, null(), 0);
+                redraw(hwnd, None);
                 0
             }
             WM_MOUSEWHEEL => {
                 let by = home::FX.with_borrow_mut(|f| f.wheel((wp >> 16) as i16));
                 APP.with_borrow_mut(|a| a.hover = None);
                 clamp_scroll(hwnd, by);
-                InvalidateRect(hwnd, null(), 0);
+                redraw_rows(hwnd);
                 0
             }
             winrust_common::touch::WM_GESTURENOTIFY => {
@@ -540,7 +538,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                                 };
                             }
                         });
-                        InvalidateRect(hwnd, null(), 0);
+                        changed(hwnd);
                     }
                     0
                 } else {
@@ -553,7 +551,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     if dy != 0 {
                         APP.with_borrow_mut(|a| a.hover = None);
                         clamp_scroll(hwnd, dy);
-                        InvalidateRect(hwnd, null(), 0);
+                        redraw_rows(hwnd);
                     }
                     0
                 } else {
@@ -583,7 +581,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 if APP.with_borrow_mut(|a| (a.pending > 0).then(|| a.pending -= 1).is_some_and(|_| a.pending == 0)) {
                     finish_confirm(hwnd, false);
                 } else {
-                    InvalidateRect(hwnd, null(), 0);
+                    changed(hwnd);
                 }
                 0
             }
@@ -591,7 +589,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             WM_MOUSELEAVE => {
                 let back = home::FX.with_borrow_mut(|f| std::mem::take(&mut f.back_hover));
                 if APP.with_borrow_mut(|a| a.hover.take().is_some()) || back {
-                    InvalidateRect(hwnd, null(), 0);
+                    redraw(hwnd, None);
                 }
                 0
             }
@@ -615,7 +613,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         display::select_monitor(d.idx); // a click picks the display the rows below act on
                     }
                     refresh_page(hwnd);
-                    InvalidateRect(hwnd, null(), 0);
+                    changed(hwnd);
                 }
                 0
             }

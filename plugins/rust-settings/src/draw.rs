@@ -2,7 +2,6 @@
 //! (split out of main.rs; shares its items through `super::*`).
 
 use super::*;
-use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use winrust_common::style::Style;
 
 /// `a` -> `b` by `t` (0..1), per channel.
@@ -23,7 +22,7 @@ pub(super) fn theme() -> Theme {
 pub(super) unsafe fn shape(dc: HDC, r: RECT, color: u32, d: i32) {
     use windows_sys::Win32::Graphics::GdiPlus::*;
     unsafe {
-        if r.right <= r.left || r.bottom <= r.top {
+        if r.right <= r.left || r.bottom <= r.top || RectVisible(dc, &r) == 0 {
             return;
         }
         if d <= 0 {
@@ -58,6 +57,9 @@ pub(super) unsafe fn shape(dc: HDC, r: RECT, color: u32, d: i32) {
 
 pub(super) unsafe fn text(dc: HDC, font: isize, s: &str, r: RECT, color: u32, flags: u32) {
     unsafe {
+        if RectVisible(dc, &r) == 0 {
+            return;
+        }
         SelectObject(dc, font as _);
         SetBkMode(dc, TRANSPARENT as _);
         winrust_common::dwrite::draw_text(dc, s, r, color, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
@@ -160,6 +162,53 @@ thread_local! {
     static SURFACE: std::cell::Cell<Option<(HBITMAP, i32, i32)>> = const { std::cell::Cell::new(None) };
     /// (page, scroll in device px) of the rows in that picture.
     static SCROLLED: std::cell::Cell<Option<(usize, i32)>> = const { std::cell::Cell::new(None) };
+    /// What waits to be painted shows the values it showed before: something moves, or only the pointer did.
+    static SAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The values of the page's rows as they were read for its last picture.
+    static TEXTS: RefCell<std::collections::HashMap<usize, String>> = RefCell::new(std::collections::HashMap::new());
+    static SWITCHES: RefCell<std::collections::HashMap<usize, Option<bool>>> = RefCell::new(std::collections::HashMap::new());
+    static LEVELS: RefCell<std::collections::HashMap<usize, Option<f32>>> = RefCell::new(std::collections::HashMap::new());
+}
+
+/// Paints the whole window again, its values read anew.
+pub(super) fn changed(hwnd: HWND) {
+    SAME.set(false);
+    unsafe { InvalidateRect(hwnd, null(), 0) };
+}
+
+/// Paints `part` of the window again (None: all of it) with the values it shows: asking Windows for a page of them takes
+/// several times as long as drawing it.
+pub(super) fn redraw(hwnd: HWND, part: Option<RECT>) {
+    unsafe {
+        if GetUpdateRect(hwnd, null_mut(), 0) == 0 {
+            SAME.set(true); // else what already waits decides
+        }
+        InvalidateRect(hwnd, part.as_ref().map_or(null(), |r| r as *const RECT), 0);
+    }
+}
+
+/// `redraw` of what a scroll or the pointer changes: the rows of a page, on the home grid all of it.
+pub(super) fn redraw_rows(hwnd: HWND) {
+    let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    unsafe { GetClientRect(hwnd, &mut rc) };
+    let part = APP.with_borrow(|a| (!a.home && !(a.page == SECURITY_PAGE && security::is_home())).then(|| rows_area(rc.right, rc.bottom, a.dpi)));
+    redraw(hwnd, part);
+}
+
+/// Where the rows of a page are (device px).
+fn rows_area(cw: i32, ch: i32, dpi: i32) -> RECT {
+    let (l, r) = col(cw, dpi);
+    RECT { left: l, top: (ROWS_TOP - 8) * dpi / 96, right: r, bottom: ch }
+}
+
+/// The value of row `i`: read once per `changed`, then the same for every picture.
+fn once<T: Clone + 'static>(values: &'static std::thread::LocalKey<RefCell<std::collections::HashMap<usize, T>>>, i: usize, read: impl FnOnce() -> T) -> T {
+    if let Some(v) = values.with_borrow(|m| m.get(&i).cloned()) {
+        return v;
+    }
+    let v = read();
+    values.with_borrow_mut(|m| m.insert(i, v.clone()));
+    v
 }
 
 thread_local! {
@@ -262,14 +311,51 @@ unsafe fn picture(dc: HDC, r: RECT, d: i32, source: (Option<std::path::PathBuf>,
     }
 }
 
+/// A picture in this program's own memory. A CreateCompatibleBitmap lives on the graphics card: GDI+ and the text would
+/// read every rectangle back from there.
+unsafe fn surface(dc: HDC, w: i32, h: i32) -> HBITMAP {
+    unsafe {
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w.max(1), biHeight: -h.max(1), biPlanes: 1, biBitCount: 32, ..std::mem::zeroed() };
+        let mut bits = null_mut();
+        CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0)
+    }
+}
+
+/// The next picture of what moves.
+pub(super) unsafe fn next_frame(hwnd: HWND) {
+    if unsafe { IsIconic(hwnd) } != 0 {
+        winrust_common::pace::stop(hwnd, FRAME_TIMER); // nothing to see; coming back paints, and that goes on
+        return;
+    }
+    redraw(hwnd, home::FX.with_borrow(|f| f.area()));
+    if unsafe { GetUpdateRect(hwnd, null_mut(), 0) } == 0 {
+        // what still moves is outside the window (a tile below its edge): the next paint takes it up again
+        home::FX.with_borrow_mut(|f| f.rest());
+        winrust_common::pace::stop(hwnd, FRAME_TIMER);
+    }
+}
+
 pub(super) unsafe fn paint(hwnd: HWND) {
     unsafe {
         refresh_fonts();
-        let mut ps: PAINTSTRUCT = std::mem::zeroed();
-        let dc = BeginPaint(hwnd, &mut ps);
         let mut rc: RECT = std::mem::zeroed();
         GetClientRect(hwnd, &mut rc);
         let (cw, ch) = (rc.right, rc.bottom);
+        // Only a picture made by `redraw` keeps the rest of the one before it.
+        let same = SAME.take();
+        if !same || !SURFACE.get().is_some_and(|(_, w, h)| (w, h) == (cw, ch)) {
+            TEXTS.with_borrow_mut(|m| m.clear());
+            SWITCHES.with_borrow_mut(|m| m.clear());
+            LEVELS.with_borrow_mut(|m| m.clear());
+            InvalidateRect(hwnd, null(), 0);
+        } else if home::FX.with_borrow(|f| f.moving()) {
+            // whatever asked for this picture: what moves takes its next step in it
+            InvalidateRect(hwnd, home::FX.with_borrow(|f| f.area()).as_ref().map_or(null(), |r| r as *const RECT), 0);
+        }
+        let mut ps: PAINTSTRUCT = std::mem::zeroed();
+        let dc = BeginPaint(hwnd, &mut ps);
+        let part = ps.rcPaint;
         let mem = CreateCompatibleDC(dc);
         let (bmp, kept) = SURFACE.with(|c| match c.get() {
             Some((bmp, w, h)) if (w, h) == (cw, ch) => (bmp, true),
@@ -277,12 +363,13 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 if let Some((old, ..)) = c.get() {
                     DeleteObject(old as _);
                 }
-                let bmp = CreateCompatibleBitmap(dc, cw, ch);
+                let bmp = surface(dc, cw, ch);
                 c.set(Some((bmp, cw, ch)));
                 (bmp, false)
             }
         });
         let old = SelectObject(mem, bmp);
+        IntersectClipRect(mem, part.left, part.top, part.right, part.bottom); // drawing that is all outside returns at once
         let t = theme();
         home::FX.with_borrow_mut(|f| f.begin());
         let mut fast = false; // only the scroll moved
@@ -294,7 +381,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             // a switch at the right end of `inner`: None is drawn disabled
             let switch = |i: usize, inner: RECT, r: RECT, on: Option<bool>| {
                 let (w, h) = (p(42), p(24));
-                let at = home::FX.with_borrow_mut(|f| f.knob(i, on == Some(true))); // the knob glides
+                let at = home::FX.with_borrow_mut(|f| f.within(r, |f| f.knob(i, on == Some(true)))); // the knob glides
                 let (l, tp) = (inner.right - w, r.top + (r.bottom - r.top - h) / 2);
                 let track = if on.is_none() { mix(t.card, t.off, 0.5) } else { mix(t.off, t.accent, at) };
                 shape(mem, RECT { left: l, top: tp, right: l + w, bottom: tp + h }, track, rd(h));
@@ -302,7 +389,8 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 let kx = l + p(2) + ((w - k - p(4)) as f32 * at) as i32;
                 shape(mem, RECT { left: kx, top: tp + p(2), right: kx + k, bottom: tp + p(2) + k }, if on.is_none() { mix(t.fg, t.card, 0.5) } else { rgb(255, 255, 255) }, rd(k));
             };
-            let rows_top = p(ROWS_TOP - 8);
+            let rows = rows_area(cw, ch, a.dpi);
+            let rows_top = rows.top;
             // scroll position of this frame (device px), and how far it moved if nothing but the scroll is changing
             let sec_home = !a.home && a.page == SECURITY_PAGE && security::is_home();
             let target = if sec_home {
@@ -310,10 +398,10 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             } else {
                 a.pages.get(a.page).map_or(0, |pg| if a.home { a.scroll } else { a.scroll.min(max_scroll(pg.rows.len(), ch * 96 / a.dpi.max(1))) })
             };
-            let scroll = home::FX.with_borrow_mut(|f| f.scroll(p(target)));
+            let scroll = home::FX.with_borrow_mut(|f| if a.home || sec_home { f.scroll(p(target)) } else { f.within(rows, |f| f.scroll(p(target))) });
             let plain = !matches!(winrust_common::style::style(), Style::Road | Style::Ruby | Style::Win98); // no backdrop to smear
             let shift = SCROLLED.get().filter(|&(page, _)| {
-                kept && plain && !a.home && !sec_home && page == a.page && a.pick.is_none() && a.msg.is_none() && a.prompt.is_none() && a.pending == 0 && a.drag.is_none() && a.arr.is_none() && home::FX.with_borrow(|f| f.settled())
+                same && kept && plain && !a.home && !sec_home && page == a.page && a.pick.is_none() && a.msg.is_none() && a.prompt.is_none() && a.pending == 0 && a.drag.is_none() && a.arr.is_none() && home::FX.with_borrow(|f| f.settled())
             });
             let shift = shift.map(|(_, was)| scroll - was).filter(|&d| d != 0 && d.abs() < ch - rows_top);
             // no highlight while rows move: half a highlight would travel with the blitted picture
@@ -323,7 +411,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             // the band of the window that has to be drawn
             let band = match shift {
                 Some(d) => {
-                    BitBlt(mem, 0, rows_top + (-d).max(0), cw, ch - rows_top - d.abs(), mem, 0, rows_top + d.max(0), SRCCOPY);
+                    BitBlt(mem, rows.left, rows_top + (-d).max(0), rows.right - rows.left, ch - rows_top - d.abs(), mem, rows.left, rows_top + d.max(0), SRCCOPY);
                     if d > 0 { (ch - d, ch) } else { (rows_top, rows_top - d) }
                 }
                 None => (0, ch),
@@ -352,8 +440,8 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 shape(mem, RECT { left: box_r.left + p(6), top: box_r.bottom - p(2), right: box_r.right - p(6), ..box_r }, t.accent, 0);
             }
             // back to the grid, then the page's own icon and title
-            let lit = home::FX.with_borrow_mut(|f| f.back());
             let b = home::back_rect(cw, a.dpi);
+            let lit = home::FX.with_borrow_mut(|f| f.within(RECT { left: b.left - p(4), ..b }, |f| f.back()));
             shape(mem, b, mix(t.card, t.fg, 0.12 * lit), rd(40));
             let nudge = (p(3) as f32 * lit) as i32;
             text(mem, icon_s, "\u{E72B}", RECT { left: b.left - nudge, right: b.right - nudge, ..b }, t.fg, DT_CENTER);
@@ -369,18 +457,19 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             let top_row = (target / ROW_H) as usize;
             let n = pg.rows.len();
             let is_head = |i: usize| matches!(pg.rows.get(i), Some(Row::Header(_)));
-            let playing = winrust_common::live_wallpaper::Live::load();
+            let playing = std::cell::LazyCell::new(winrust_common::live_wallpaper::Live::load);
             for (i, row) in pg.rows.iter().enumerate().skip(((scroll - p(8)) / p(ROW_H).max(1)).max(0) as usize) {
                 let y = p(ROWS_TOP + ROW_H * i as i32) - scroll;
-                if y > band.1 {
+                if y >= band.1 {
                     break;
                 }
                 // rows slide up and fade in, one after another
-                let ap = home::FX.with_borrow_mut(|f| f.appear(i.saturating_sub(top_row), 0.3));
+                let way = RECT { left: cl, top: y, right: cr, bottom: y + p(ROW_H) + p(26) };
+                let ap = home::FX.with_borrow_mut(|f| f.within(way, |f| f.appear(i.saturating_sub(top_row), 0.3)));
                 let y = y + ((1.0 - home::ease_out(ap)) * p(26) as f32) as i32;
                 let r = RECT { left: cl, top: y, right: cr, bottom: y + p(ROW_H) };
-                if r.bottom <= band.0 {
-                    continue;
+                if ap <= 0.0 || RectVisible(mem, &r) == 0 {
+                    continue; // not there yet, or not in this picture
                 }
                 if let Row::Header(s) = row {
                     text(mem, section, s, RECT { left: cl + p(16), top: r.bottom - p(30), right: cr, bottom: r.bottom - p(8) }, t.dim, DT_LEFT);
@@ -403,7 +492,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                     shape(mem, RECT { left: r.left + p(16), top: r.top, right: r.right - p(16), bottom: r.top + 1 }, t.sep, 0);
                 }
                 if hover == Some(i) {
-                    let k = home::FX.with_borrow_mut(|f| f.row_hover(hover));
+                    let k = home::FX.with_borrow_mut(|f| f.within(r, |f| f.row_hover(hover)));
                     shape(mem, inset(r, p(4) + ((1.0 - k) * p(6) as f32) as i32), mix(t.card, t.hover, k), rd(9) * 2);
                 }
                 let inner = RECT { left: r.left + p(16), right: r.right - p(16), ..r };
@@ -422,7 +511,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                         switch(i, inner, r, Some(is_on(sys::dword(HKEY_CURRENT_USER, key, name), *on_when, *default)));
                     }
                     Row::Switch(label, value, _) => {
-                        let v = value();
+                        let v = once(&SWITCHES, i, value);
                         text(mem, body, label, inner, if v.is_some() { t.fg } else { t.dim }, DT_LEFT);
                         switch(i, inner, r, v);
                     }
@@ -450,7 +539,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                         let chev = !matches!(op, Op::Nop | Op::Hidden) && (listed(*op) || !matches!(op, Op::Topology));
                         let vr = RECT { right: inner.right - if chev { p(22) } else { 0 }, ..inner };
                         let open = a.pick.as_ref().is_some_and(|pk| pk.row == i);
-                        text(mem, body, &value(), vr, if open { t.accent } else { t.dim }, DT_RIGHT);
+                        text(mem, body, &once(&TEXTS, i, value), vr, if open { t.accent } else { t.dim }, DT_RIGHT);
                         if chev {
                             // a list opens (chevron down, up while open); other rows act on a click
                             let g = if !listed(*op) { "\u{E76C}" } else if open { "\u{E70E}" } else { "\u{E70D}" };
@@ -595,7 +684,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                     Row::Slider(label, src) => {
                         text(mem, body, label, inner, t.fg, DT_LEFT);
                         let (l, rt) = track(cw, a.dpi);
-                        let v = audio::volume(*src);
+                        let v = once(&LEVELS, i, || audio::volume(*src));
                         let (cy, h) = ((r.top + r.bottom) / 2, p(4));
                         shape(mem, RECT { left: l, top: cy - h / 2, right: rt, bottom: cy + h / 2 }, t.off, rd(h));
                         let x = l + ((rt - l) as f32 * v.unwrap_or(0.0)) as i32;
@@ -649,6 +738,10 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             if let (Some((pr, n, down)), Some(pk)) = (pick_geom(a, cw, ch), a.pick.as_ref()) {
                 let k = if winrust_common::motion::enabled() {
                     let k = (pk.t0.elapsed().as_secs_f32() / 0.18).min(1.0);
+                    if k < 1.0 {
+                        // the list and its shadow
+                        home::FX.with_borrow_mut(|f| f.within(RECT { left: pr.left - p(2), top: pr.top - p(2), right: pr.right + p(2), bottom: pr.bottom + p(10) }, |f| f.moves()));
+                    }
                     k * k * (3.0 - 2.0 * k)
                 } else {
                     1.0 // animation effects off: the list is open whole from its first frame
@@ -666,7 +759,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 for j in 0..n {
                     let idx = pk.top + j;
                     let ir = RECT { left: pr.left + p(6), top: pr.top + off + p(6 + PICK_ROW * j as i32), right: pr.right - p(6), bottom: pr.top + off + p(6 + PICK_ROW * (j as i32 + 1)) };
-                    let ink = |c: u32| mix(t.card, c, k);
+                    let ink = |c: u32| mix(t.card, c, home::steps(k, 16.0));
                     if pk.hover == Some(idx) {
                         shape(mem, ir, ink(t.hover), rd(8) * 2);
                     }
@@ -691,24 +784,27 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                     let (cx, cy) = ((from.left + from.right) as f32 / 2.0, (from.top + p(48)) as f32);
                     let apart = home::burst(if opening { k } else { 1.0 - k });
                     if opening {
-                        home::veil(mem, rc, t.bg, 1.0 - home::ease_out((k - 0.15) / 0.6), 0);
+                        let page = if plain { RECT { left: rows.left, right: rows.right, ..rc } } else { rc }; // beside the page is only its background
+                        home::veil(mem, page, t.bg, 1.0 - home::ease_out((k - 0.15) / 0.6), 0);
                     }
                     home::shatter(mem, i, cx, cy, p(54) as f32 * (1.0 + 1.6 * apart), apart);
                 }
             }
         });
-        BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
+        BitBlt(dc, part.left, part.top, part.right - part.left, part.bottom - part.top, mem, part.left, part.top, SRCCOPY);
         SelectObject(mem, old);
         DeleteDC(mem);
         EndPaint(hwnd, &ps);
         // the next frame, at the display's own rate, only while something moves
-        // a scroll that has just stopped gets one full frame (hover, values that changed meanwhile)
         if home::FX.with_borrow(|f| f.moving()) {
-            DwmFlush();
-            InvalidateRect(hwnd, null(), 0);
-        } else if fast {
-            SCROLLED.set(None);
-            InvalidateRect(hwnd, null(), 0);
+            winrust_common::pace::start(hwnd, FRAME_TIMER);
+        } else {
+            winrust_common::pace::stop(hwnd, FRAME_TIMER);
+            if fast {
+                // a scroll that has just stopped gets one full frame (the row under the pointer)
+                SCROLLED.set(None);
+                redraw_rows(hwnd);
+            }
         }
     }
 }
@@ -729,13 +825,19 @@ unsafe fn paint_home(mem: HDC, a: &App, t: &Theme, cw: i32) {
         let scroll = home::FX.with_borrow_mut(|f| f.scroll(p(a.scroll)));
         // the cube being glued back is drawn by the pieces, not by its tile
         let glued = home::FX.with_borrow_mut(|f| f.morph()).filter(|m| !m.2).map(|m| m.0);
-        let head = home::FX.with_borrow_mut(|f| f.appear(0, 0.4));
+        let way = RECT { left: 0, top: p(6) - scroll, right: cw, bottom: p(78) - scroll };
+        let head = home::FX.with_borrow_mut(|f| f.within(way, |f| f.appear(0, 0.4)));
         let top = p(22) - scroll - ((1.0 - home::ease_out(head)) * p(16) as f32) as i32;
         let name = t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tr: "Ayarlar", tw: "設定");
         let hr = RECT { left: 0, top, right: cw, bottom: top + p(56) };
-        text(mem, title, name, hr, mix(t.bg, t.fg, head), DT_CENTER);
+        text(mem, title, name, hr, mix(t.bg, t.fg, home::steps(head, 32.0)), DT_CENTER);
         for (i, (pg, r)) in a.pages.iter().zip(home::tiles(a.pages.len(), cw, a.dpi)).enumerate() {
-            let (ap, (lit, press)) = home::FX.with_borrow_mut(|f| (f.appear(i, 0.42), f.tile(i, a.hover == Some(i) || a.focus == Some(i))));
+            // everywhere it gets to: it rises in from below, lifts, and throws a shadow
+            let way = RECT { left: r.left - p(10), top: r.top - scroll - p(12), right: r.right + p(10), bottom: r.bottom - scroll + p(44) };
+            let (ap, (lit, press)) = home::FX.with_borrow_mut(|f| f.within(way, |f| (f.appear(i, 0.42), f.tile(i, a.hover == Some(i) || a.focus == Some(i)))));
+            if ap <= 0.0 || RectVisible(mem, &way) == 0 {
+                continue;
+            }
             let e = home::ease_out(ap);
             let dy = -scroll + ((1.0 - e) * p(40) as f32 - lit * p(6) as f32 + press * p(4) as f32) as i32;
             let grow = (lit * p(3) as f32 - press * p(7) as f32 - (1.0 - e) * p(12) as f32) as i32;
@@ -755,7 +857,7 @@ unsafe fn paint_home(mem: HDC, a: &App, t: &Theme, cw: i32) {
             if glued != Some(i) {
                 home::icon(mem, i, mx, (c.top + p(48)) as f32 - lit * p(2) as f32, size, 1.0, press, t.square.then_some(mix(t.dim, t.accent, lit)));
             }
-            text(mem, body, &pg.title, RECT { left: c.left + p(8), top: c.bottom - p(40), right: c.right - p(8), bottom: c.bottom - p(12) }, mix(mix(t.dim, t.fg, 0.75), t.fg, lit), DT_CENTER);
+            text(mem, body, &pg.title, RECT { left: c.left + p(8), top: c.bottom - p(40), right: c.right - p(8), bottom: c.bottom - p(12) }, mix(mix(t.dim, t.fg, 0.75), t.fg, home::steps(lit, 8.0)), DT_CENTER);
             home::veil(mem, c, t.bg, 1.0 - e, d);
         }
     }

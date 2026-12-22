@@ -10,7 +10,7 @@ pub(super) unsafe fn on_mousemove(hwnd: HWND, lp: LPARAM) -> LRESULT {
             GetClientRect(hwnd, &mut rc);
             let (l, r) = track(rc.right, dpi);
             audio::set_volume(src, slider_value((lp & 0xFFFF) as i16 as i32, l, r));
-            InvalidateRect(hwnd, null(), 0);
+            changed(hwnd);
         }
         if APP.with_borrow(|a| a.arr.is_some()) {
             let mut rc = std::mem::zeroed::<RECT>();
@@ -25,7 +25,7 @@ pub(super) unsafe fn on_mousemove(hwnd: HWND, lp: LPARAM) -> LRESULT {
                     d.moved |= (d.cur.0 - m.x).abs() + (d.cur.1 - m.y).abs() > 60;
                 }
             });
-            InvalidateRect(hwnd, null(), 0);
+            changed(hwnd);
         }
         let mut te = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
         TrackMouseEvent(&mut te);
@@ -41,7 +41,7 @@ pub(super) unsafe fn on_mousemove(hwnd: HWND, lp: LPARAM) -> LRESULT {
         });
         if over.is_some() {
             if over == Some(true) {
-                InvalidateRect(hwnd, null(), 0);
+                redraw(hwnd, None);
             }
             return 0; // rows under an open list do not light up
         }
@@ -61,8 +61,10 @@ pub(super) unsafe fn on_mousemove(hwnd: HWND, lp: LPARAM) -> LRESULT {
             (std::mem::replace(&mut a.hover, now) != now, !a.home && PtInRect(&b, POINT { x, y }) != 0)
         });
         let back = home::FX.with_borrow_mut(|f| std::mem::replace(&mut f.back_hover, on_back) != on_back);
-        if changed || back {
-            InvalidateRect(hwnd, null(), 0);
+        if back {
+            redraw(hwnd, None);
+        } else if changed {
+            redraw_rows(hwnd);
         }
         0
 }
@@ -87,7 +89,7 @@ pub(super) unsafe fn on_lbuttondown(hwnd: HWND, lp: LPARAM) -> LRESULT {
             if let Some((op, i)) = picked {
                 choose(hwnd, op, i);
             }
-            InvalidateRect(hwnd, null(), 0);
+            changed(hwnd);
             return 0;
         }
         // a finished Wi-Fi message goes with the next click; a prompt or a running connection keeps its own
@@ -123,12 +125,12 @@ pub(super) unsafe fn on_lbuttondown(hwnd: HWND, lp: LPARAM) -> LRESULT {
             Some(Act::Gallery(x, slot)) => {
                 let (l, r) = col(rc.right, APP.with_borrow(|a| a.dpi));
                 look::pick_style(x, l, r, slot);
-                InvalidateRect(hwnd, null(), 0);
+                changed(hwnd);
             }
             Some(Act::Swatch(x)) => {
                 let (l, r) = col(rc.right, APP.with_borrow(|a| a.dpi));
                 look::pick_color(hwnd, x, l, r);
-                InvalidateRect(hwnd, null(), 0);
+                changed(hwnd);
             }
             Some(Act::Arr(x, y)) => {
                 let started = APP.with_borrow_mut(|a| {
@@ -170,7 +172,7 @@ pub(super) unsafe fn on_lbuttondown(hwnd: HWND, lp: LPARAM) -> LRESULT {
             }
             None => {}
         }
-        InvalidateRect(hwnd, null(), 0);
+        changed(hwnd);
         0
 }
 
@@ -199,7 +201,7 @@ pub(super) unsafe fn on_keydown(hwnd: HWND, wp: WPARAM) -> LRESULT {
                 if let Some((op, i)) = go {
                     choose(hwnd, op, i);
                 }
-                InvalidateRect(hwnd, null(), 0);
+                changed(hwnd);
             }
             VK_F if GetKeyState(VK_CONTROL as i32) < 0 && APP.with_borrow(|a| a.page == APPS_PAGE) => {
                 let search = GetDlgItem(hwnd, APP_SEARCH);
@@ -232,7 +234,7 @@ pub(super) unsafe fn on_keydown(hwnd: HWND, wp: WPARAM) -> LRESULT {
                 if let Some(i) = open {
                     open_tile(hwnd, i);
                 }
-                InvalidateRect(hwnd, null(), 0);
+                changed(hwnd);
             }
             VK_BACK if APP.with_borrow(|a| !a.home && a.prompt.is_none()) => {
                 if APP.with_borrow(|a| a.page == SECURITY_PAGE) && !security::is_home() {
@@ -248,7 +250,7 @@ pub(super) unsafe fn on_keydown(hwnd: HWND, wp: WPARAM) -> LRESULT {
                     finish_confirm(hwnd, false);
                 } else if APP.with_borrow(|a| a.prompt.is_some()) {
                     close_prompt(hwnd);
-                    InvalidateRect(hwnd, null(), 0);
+                    changed(hwnd);
                 } else if APP.with_borrow(|a| !a.home && a.page == SECURITY_PAGE) && !security::is_home() {
                     security::close_view();
                     APP.with_borrow_mut(|a| { (a.scroll, a.hover, a.armed) = (0, None, None); });
@@ -263,7 +265,7 @@ pub(super) unsafe fn on_keydown(hwnd: HWND, wp: WPARAM) -> LRESULT {
             k @ (VK_UP | VK_DOWN) => {
                 let to = APP.with_borrow(|a| if k == VK_UP { a.page.saturating_sub(1) } else { (a.page + 1).min(a.pages.len() - 1) });
                 goto(hwnd, to);
-                InvalidateRect(hwnd, null(), 0);
+                changed(hwnd);
             }
             _ => {}
         }

@@ -10,6 +10,8 @@ const BREAK: f32 = 0.65; // seconds the cube of a tile takes to break apart as i
 const GLUE: f32 = 0.55; // and to come together again on the way back
 const STAGGER: f32 = 0.035;
 
+const NOWHERE: RECT = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+
 #[derive(Default)]
 pub(super) struct Fx {
     frame: Option<Instant>,
@@ -27,7 +29,8 @@ pub(super) struct Fx {
     switches: HashMap<usize, f32>,
     scroll: f32,
     wheel: f32, // the part of a wheel step smaller than a pixel
-    moving: bool,
+    moving: bool, // something moves, anywhere in the window
+    area: RECT,   // or only in here (empty: nothing does)
     dt: f32,
     still: bool, // Windows' "animation effects" are off
 }
@@ -42,6 +45,12 @@ pub(super) fn ease_out(t: f32) -> f32 {
 pub(super) fn ease_back(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0) - 1.0;
     1.0 + 2.2 * t * t * t + 1.2 * t * t
+}
+
+/// `t` in `n` steps, for the colour of a text on its way to another one: every new colour is a new rendering of the text,
+/// a known one is only copied.
+pub(super) fn steps(t: f32, n: f32) -> f32 {
+    (t * n).round() / n
 }
 
 /// `v` closer to `target`, by the same amount per second at any frame rate; snaps when close.
@@ -60,9 +69,9 @@ impl Fx {
     pub(super) fn begin(&mut self) {
         let now = Instant::now();
         // after a pause the first step is one ordinary frame, not the whole pause
-        self.dt = self.frame.map_or(0.008, |f| (now - f).as_secs_f32().min(0.033));
+        self.dt = self.frame.filter(|_| self.moving()).map_or(0.008, |f| (now - f).as_secs_f32().min(0.033));
         self.frame = Some(now);
-        self.moving = false;
+        (self.moving, self.area) = (false, NOWHERE);
         self.still = !animations();
         self.shown.get_or_insert(now);
         if std::mem::take(&mut self.morph_start) {
@@ -72,7 +81,29 @@ impl Fx {
         }
     }
     pub(super) fn moving(&self) -> bool {
-        self.moving
+        self.moving || self.area.left < self.area.right
+    }
+    /// Nothing that can be seen moves.
+    pub(super) fn rest(&mut self) {
+        (self.moving, self.area) = (false, NOWHERE);
+    }
+    /// The part of the window the next frame has to draw again; None: all of it.
+    pub(super) fn area(&self) -> Option<RECT> {
+        (!self.moving).then_some(self.area)
+    }
+    /// Something the values here know nothing of is on its way.
+    pub(super) fn moves(&mut self) {
+        self.moving = true;
+    }
+    /// Runs `f`. What moves in it never leaves `area`, so the next frame draws only that part of the window.
+    pub(super) fn within<T>(&mut self, area: RECT, f: impl FnOnce(&mut Fx) -> T) -> T {
+        let elsewhere = std::mem::take(&mut self.moving);
+        let v = f(self);
+        if std::mem::replace(&mut self.moving, elsewhere) {
+            let a = self.area;
+            self.area = if a.left < a.right { RECT { left: a.left.min(area.left), top: a.top.min(area.top), right: a.right.max(area.right), bottom: a.bottom.max(area.bottom) } } else { area };
+        }
+        v
     }
     fn step(&mut self, v: f32, target: f32, speed: f32) -> f32 {
         let n = if self.still { target } else { approach(v, target, self.dt, speed) };
@@ -337,6 +368,10 @@ unsafe fn canvas(dc: HDC) -> Option<*mut GpGraphics> {
 /// The icon of page `i`, `s` px wide around (cx, cy): a small cube; square styles get the bare glyph in `mono`.
 pub(super) unsafe fn icon(dc: HDC, i: usize, cx: f32, cy: f32, s: f32, alpha: f32, press: f32, mono: Option<u32>) {
     unsafe {
+        let r = RECT { left: (cx - s) as i32, top: (cy - s) as i32, right: (cx + s) as i32, bottom: (cy + s) as i32 };
+        if alpha <= 0.0 || RectVisible(dc, &r) == 0 {
+            return;
+        }
         let Some(g) = canvas(dc) else { return };
         if let Some(ink) = mono {
             let k = s * 0.62 / 24.0;
@@ -388,7 +423,7 @@ pub(super) unsafe fn shatter(dc: HDC, i: usize, cx: f32, cy: f32, s: f32, apart:
 pub(super) unsafe fn veil(dc: HDC, r: RECT, color: u32, a: f32, d: i32) {
     unsafe {
         let mut g = null_mut();
-        if a <= 0.0 || GdipCreateFromHDC(dc, &mut g) != Ok {
+        if a <= 0.0 || RectVisible(dc, &r) == 0 || GdipCreateFromHDC(dc, &mut g) != Ok {
             return;
         }
         GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
@@ -426,6 +461,30 @@ mod tests {
         assert_eq!(fx.tile(11, true), (1.0, 0.0));
         assert_eq!(fx.tile(15, false), (0.0, 0.0));
         assert_eq!(fx.tiles.len(), 16);
+    }
+
+    #[test]
+    fn the_next_frame_draws_only_what_moves() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let of = |fx: &Fx| fx.area().map(|a| (a.left, a.top, a.right, a.bottom));
+        let mut fx = Fx::default();
+        fx.within(r(0, 0, 10, 10), |f| f.step(1.0, 1.0, 16.0));
+        assert!(!fx.moving() && of(&fx) == Some((0, 0, 0, 0))); // all of it is where it belongs
+        fx.within(r(20, 30, 40, 50), |f| f.step(0.0, 1.0, 16.0));
+        assert!(fx.moving() && of(&fx) == Some((20, 30, 40, 50)));
+        fx.within(r(5, 35, 25, 90), |f| f.step(0.0, 1.0, 16.0));
+        assert_eq!(of(&fx), Some((5, 30, 40, 90)));
+        fx.step(0.0, 1.0, 16.0); // somewhere: the whole window
+        fx.within(r(0, 0, 10, 10), |f| f.step(1.0, 1.0, 16.0));
+        assert!(fx.moving() && of(&fx).is_none());
+        fx.rest();
+        assert!(!fx.moving());
+    }
+
+    #[test]
+    fn colours_on_their_way_take_few_values() {
+        let seen: std::collections::HashSet<u32> = (0..=1000).map(|i| steps(i as f32 / 1000.0, 8.0).to_bits()).collect();
+        assert_eq!((seen.len(), steps(0.0, 8.0), steps(1.0, 8.0)), (9, 0.0, 1.0));
     }
 
     #[test]

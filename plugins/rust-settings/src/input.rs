@@ -69,7 +69,7 @@ pub(super) unsafe fn finish_confirm(hwnd: HWND, keep: bool) {
             }
             _ => display::revert(),
         }
-        InvalidateRect(hwnd, null(), 0);
+        changed(hwnd);
     }
 }
 
@@ -156,7 +156,7 @@ pub(super) unsafe fn refresh_page(hwnd: HWND) {
             }
         });
         clamp_scroll(hwnd, 0);
-        InvalidateRect(hwnd, null(), 0);
+        changed(hwnd);
     }
 }
 
@@ -222,7 +222,7 @@ pub(super) unsafe fn release_tile(hwnd: HWND, lp: LPARAM) {
         if tile_under(rc.right, (lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32) == Some(i) {
             open_tile(hwnd, i);
         }
-        InvalidateRect(hwnd, null(), 0);
+        changed(hwnd);
     }
 }
 
@@ -237,7 +237,7 @@ pub(super) unsafe fn go_home(hwnd: HWND) {
             security::close_view();
             APP.with_borrow_mut(|a| { (a.scroll, a.hover, a.armed) = (0, None, None); });
             refresh_page(hwnd);
-            InvalidateRect(hwnd, null(), 0);
+            changed(hwnd);
             return;
         }
         close_prompt(hwnd);
@@ -253,7 +253,7 @@ pub(super) unsafe fn go_home(hwnd: HWND) {
             a.page
         });
         home::FX.with_borrow_mut(|f| f.enter(Some((from, false))));
-        InvalidateRect(hwnd, null(), 0);
+        changed(hwnd);
     }
 }
 
@@ -318,7 +318,7 @@ pub(super) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                     }
                     Cmd::ResetColors => {
             look::reset_colors();
-            InvalidateRect(hwnd, null(), 0);
+            changed(hwnd);
         }
         Cmd::UiFont => {
             let cur = winrust_common::style::ui_face();
@@ -445,7 +445,7 @@ pub(super) unsafe fn sync_ui_font_row(hwnd: HWND) {
             }
         }
     });
-    unsafe { InvalidateRect(hwnd, null(), 0) };
+    changed(hwnd);
 }
 pub(super) unsafe fn clamp_scroll(hwnd: HWND, by: i32) {
     unsafe {
