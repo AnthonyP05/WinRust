@@ -10,6 +10,7 @@ use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFEC
 
 thread_local! {
     static BARS: RefCell<Vec<(HWND, [i32; 4])>> = const { RefCell::new(Vec::new()) }; // window and its monitor (l, t, r, b)
+    static AWAY: RefCell<Vec<[i32; 4]>> = const { RefCell::new(Vec::new()) }; // the monitors whose bar auto-hide has put away
     // the scale the rest of the bar (and the shared icon caches) run at, noted while a bar is drawn at its own monitor's scale
     static BASE: Cell<f32> = const { Cell::new(1.0) };
     static DEPTH: Cell<u32> = const { Cell::new(0) };
@@ -299,8 +300,10 @@ pub(crate) unsafe fn sync() {
 pub(crate) unsafe fn update(main: HWND) {
     let list = bars();
     if list.is_empty() {
+        AWAY.take();
         return;
     }
+    let mut away = Vec::new();
     let covered = fullscreen_monitors(main);
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
@@ -322,7 +325,16 @@ pub(crate) unsafe fn update(main: HWND) {
                 ShowWindow(w, SW_HIDE);
             }
         }
+        if !show && !covered.contains(&m) {
+            away.push(m);
+        }
     }
+    AWAY.set(away);
+}
+
+/// The monitors whose bar auto-hide has put away, not those a fullscreen window covers (see edgeline.rs).
+pub(crate) fn away() -> Vec<[i32; 4]> {
+    AWAY.with_borrow(|a| a.clone())
 }
 
 pub(crate) unsafe fn invalidate() {

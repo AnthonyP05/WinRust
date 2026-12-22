@@ -248,6 +248,7 @@ pub(super) unsafe fn bar_step(hwnd: HWND) {
         RedrawWindow(hwnd, null(), null_mut(), RDW_INVALIDATE | RDW_UPDATENOW);
     }
     shelf::update(); // the notch comes as the dock goes
+    edgeline::update(); // before the bar is hidden and after it is shown: something is on top of a maximized window all the time
     if mac_dock() && (shown || p == target) {
         mac::corner_place(hwnd); // the desktop corner comes and goes with the dock, not a second later
     }

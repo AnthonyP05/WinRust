@@ -15,6 +15,7 @@ The taskbar replacement. `main.rs` holds types, shared state, the window procedu
 | `clip/ui.rs` | Pure layout, hit-testing, and geometry for the snip overlay (host-tested). |
 | `clock.rs` | clock texts, their settings, and the Discord badge. |
 | `discord.rs` | Discord's unread count, read from its window title ("(3) Discord \| Friends"). Under Explorer the app's own ove |
+| `edgeline.rs` | the thin black line a hidden bar leaves at its edge: without it a maximized window covers the whole screen, Windows hands it straight to the display and the pointer may jump. |
 | `emoji.rs` | Win+. / Win+; without Explorer (#581): borderless Windows 11 Fluent emoji & symbol picker. Captures the foregr |
 | `emoji_data.rs` | Generated from Unicode emoji-test.txt (fully-qualified, base emojis). |
 | `events.rs` | window events and the keyboard hook helpers. |

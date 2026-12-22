@@ -349,6 +349,7 @@ pub(super) unsafe fn fs_update(hwnd: HWND) {
         }
         bar_anim(hwnd);
     }
+    edgeline::update();
     // the 250 ms watch is only needed while the pointer decides (auto-hide, dock, bar away); otherwise
     // the foreground event, ABN_FULLSCREENAPP and the 1 s tick call this
     let poll = i18n::style::autohide() || dock() || DESK_HIDE.load(Relaxed) || FS_OFF.get() != 0;
