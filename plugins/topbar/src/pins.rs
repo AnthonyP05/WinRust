@@ -95,7 +95,7 @@ pub(super) unsafe fn taskband_links() -> Vec<((String, String), PathBuf)> {
 pub(super) unsafe fn load_pins() {
     let Some(appdata) = std::env::var_os("APPDATA") else { return };
     let replacement = i18n::replacement_file_manager();
-    file_manager::INSTALLED.set(replacement.clone());
+    file_manager::set_replacement(replacement.clone());
     PINS.with_borrow_mut(|pins| pins.drain(..).for_each(|p| { DestroyIcon(p.icon); }));
     let dir = PathBuf::from(appdata).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
     let mut files: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"))).collect();
