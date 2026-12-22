@@ -55,9 +55,18 @@ unsafe fn pointer_over(pt: POINT) -> bool {
     let over = if vert() {
         if i18n::style::side() == i18n::style::Side::Left { pt.x <= l || (pt.x < l + bar_h() && up) } else { pt.x >= r - 1 || (pt.x >= r - bar_h() && up) }
     } else {
-        if at_top() { pt.y <= t || (pt.y < t + bar_h() && up) } else { pt.y >= b - 1 || (pt.y >= b - bar_h() - dock_gap() && up) }
+        // a bar that floats is called where it stands: a pointer thrown into a corner, or down to an app's own buttons at
+        // the bottom, has nothing to do with it (the bars of the other monitors always kept to this)
+        (if at_top() { pt.y <= t || (pt.y < t + bar_h() && up) } else { pt.y >= b - 1 || (pt.y >= b - bar_h() - dock_gap() && up) }) && (!dock() || mac_dock() || in_reach(pt.x, bar_x_w(), sc(EDGE_REACH)))
     };
     over || shelf::under(pt)
+}
+
+/// How far beside a floating bar the pointer still brings it back, in logical px.
+const EDGE_REACH: i32 = 60;
+
+fn in_reach(x: i32, (left, width): (i32, i32), reach: i32) -> bool {
+    x >= left - reach && x < left + width + reach
 }
 
 /// How long another program's window must have held the front before a minimized full screen window counts as left.
@@ -280,9 +289,10 @@ pub(super) fn covers_monitor(outer: RECT, monitor: RECT, caption: bool, zoomed: 
     true
 }
 
-/// The hidden icons are open, or a menu (a tray app's) is: auto-hide waits (#345).
+/// The hidden icons are open, or a menu (a tray app's) is: auto-hide waits (#345). A menu keeps the bar, but does not bring a
+/// hidden one: it may be any program's, anywhere on the screen.
 pub(super) unsafe fn tray_in_use() -> bool {
-    IsWindowVisible(TRAYFLY.get()) != 0 || IsWindowVisible(FindWindowW(wide("#32768").as_ptr(), null())) != 0
+    IsWindowVisible(TRAYFLY.get()) != 0 || (!DESK_HIDE.load(Relaxed) && IsWindowVisible(FindWindowW(wide("#32768").as_ptr(), null())) != 0)
 }
 
 /// A window in the way of a bar at `bar` ([left, top, right, bottom]). Our file manager and the desktop share a class
@@ -457,5 +467,14 @@ mod quns_tests {
             assert!(!f(6)); // QUNS_QUIET_TIME
             assert!(!f(7)); // QUNS_APP
         }
+    }
+
+    #[test]
+    fn a_floating_bar_is_called_where_it_stands() {
+        let bar = (512, 1536); // of a 2560 px wide screen
+        let at = |x| super::in_reach(x, bar, 60);
+        assert!(at(512) && at(1280) && at(2047)); // over it
+        assert!(at(452) && at(2107)); // and a little beside it
+        assert!(!at(451) && !at(2108) && !at(0) && !at(2559)); // not in the corners
     }
 }
