@@ -118,6 +118,9 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
         snap_group::remove_window(w);
         sw_remove_window(w); // EVENT_OBJECT_DESTROY / HIDE (including apps that close to the tray)
         drop_target::note_window(w, false); // gone or hidden: a drag can bring it no more
+        if ev == 0x8001 {
+            progress::forget(w);
+        }
     }
     let bar = BAR.load(Relaxed) as HWND;
     if bar.is_null() {

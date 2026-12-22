@@ -16,7 +16,7 @@ pub(super) unsafe fn create_host() {
     HOST.set(host);
     HOST_HWND.store(host as isize, Relaxed);
     // The bar may run elevated while apps and explorer do not; UIPI would drop their messages to us (icon data).
-    for m in [WM_COPYDATA, SET_OVERLAY, DESKTOP_SWIPE, SH_MSG.get()] {
+    for m in [WM_COPYDATA, SET_OVERLAY, progress::VALUE, progress::STATE, DESKTOP_SWIPE, SH_MSG.get()] {
         ChangeWindowMessageFilterEx(host, m, MSGFLT_ALLOW, null_mut());
     }
     // ITaskbarList::HrInit reads the task band from this property of the first Shell_TrayWnd, which is ours: without it
@@ -556,6 +556,10 @@ fn taskband(skip: &mut Vec<HWND>, code: WPARAM, w: HWND, alive: impl Fn(HWND) ->
 pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == SET_OVERLAY {
         set_overlay(wp as HWND, lp as HICON);
+        return 0;
+    }
+    if matches!(msg, progress::VALUE | progress::STATE) {
+        progress::message(msg, wp as HWND, lp);
         return 0;
     }
     if msg != 0 && msg == SH_MSG.get() {

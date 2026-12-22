@@ -22,7 +22,10 @@ pub(crate) fn refresh_buttons() {
         DestroyIcon(icon);
         false
     }));
-    unsafe { snap_group::refresh_among(&wins); }
+    unsafe {
+        snap_group::refresh_among(&wins);
+        progress::greet(&wins);
+    }
     BTNS.set(build_buttons(wins));
 }
 

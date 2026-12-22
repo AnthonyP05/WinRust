@@ -79,6 +79,7 @@ mod apps;
 mod pins;
 mod buttons;
 mod power;
+mod progress; // progress lines on the app buttons
 mod anim;
 mod fullscreen;
 mod activate;
@@ -961,6 +962,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             // activated (HSHELL_WINDOWACTIVATED / RUDEAPPACTIVATED), destroyed: every window's, but only one that blinked
             // changes the bar here. The active button is win_event's
             4 | 0x8004 | 2 if FLASH.with_borrow(|f| f.contains(&w)) => FLASH.with_borrow_mut(|f| f.retain(|&x| x != w)),
+            4 | 0x8004 => {
+                repaint_if_changed(hwnd, false); // win_event leaves the bar's own windows out
+                return 0;
+            }
             _ => return 0,
         }
         InvalidateRect(hwnd, null(), 0);

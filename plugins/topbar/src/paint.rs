@@ -225,7 +225,7 @@ pub(super) fn set_mark_color(exe: &str, c: Option<u32>) {
 /// length along the bar. Returns false when nothing was drawn or the mark is not the pill (no second pill next to it).
 pub(crate) unsafe fn app_mark(dc: HDC, mut r: RECT, along: i32, wins: &[HWND], col: u32, active: bool, vertical: bool) -> bool {
     let style = opt(Opt::IndicatorStyle);
-    if style >= 3 || wins.is_empty() {
+    if wins.is_empty() || progress::draw(dc, r, along, wins, vertical) || style >= 3 {
         return false;
     }
     let col = mark_color(wins).map_or(col, |c| if active { c } else { mix(pal().bg, c, 0.65) });
