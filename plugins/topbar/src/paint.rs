@@ -491,7 +491,9 @@ pub(crate) unsafe fn back_buffer(wdc: HDC, w: i32, h: i32, per_pixel: bool) -> (
     (bmp, bits as *mut u32)
 }
 
-/// Reuses the bar's offscreen back buffer across paints, reallocating only when size or alpha mode changes.
+/// Reuses the bar's offscreen back buffer across paints, reallocating only when size or alpha mode changes. It is always in
+/// this program's own memory (a CreateCompatibleBitmap is on the graphics card, and GDI+ and the texts would read every
+/// rectangle back from there); `dib`: its pixels are returned too, for the painters that work on them.
 unsafe fn frame_buffer(slot: &Cell<FrameBuf>, wdc: HDC, w: i32, h: i32, dib: bool) -> (HDC, *mut u32) {
     let (w, h) = (w.max(1), h.max(1));
     let mut f = slot.get();
@@ -505,10 +507,11 @@ unsafe fn frame_buffer(slot: &Cell<FrameBuf>, wdc: HDC, w: i32, h: i32, dib: boo
         }
         slot.set(f);
     }
-    let (next_bmp, next_bits) = back_buffer(wdc, w, h, dib);
+    let (next_bmp, bits) = back_buffer(wdc, w, h, true);
     if next_bmp.is_null() {
         return (null_mut(), null_mut());
     }
+    let next_bits = if dib { bits } else { null_mut() };
     f.bmp = replace_dc_bitmap(f.dc, f.bmp, next_bmp);
     (f.bits, f.w, f.h, f.dib) = (next_bits, w, h, dib);
     slot.set(f);

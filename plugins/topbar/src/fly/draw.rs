@@ -94,11 +94,11 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
         return;
     }
     BUSY.set(false);
+    LATER.set(0);
     // Keep the many antialiased GDI+ writes in a CPU-accessible DIB.
-    let needs_dib = matches!(k, Kind::Start | Kind::Menu) || style().glass();
-    let (bmp, bits) = if needs_dib { crate::mac::dib(wdc, cr.right, cr.bottom) } else { (CreateCompatibleBitmap(wdc, cr.right, cr.bottom), null_mut()) };
+    let (bmp, bits) = crate::mac::dib(wdc, cr.right, cr.bottom);
     let dc = CreateCompatibleDC(wdc);
-    if dc.is_null() || bmp.is_null() || (needs_dib && bits.is_null()) {
+    if dc.is_null() || bmp.is_null() || bits.is_null() {
         if !bmp.is_null() { DeleteObject(bmp); }
         if !dc.is_null() { DeleteDC(dc); }
         EndPaint(hw, &ps);
