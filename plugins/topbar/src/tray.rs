@@ -318,6 +318,7 @@ pub(crate) unsafe fn tray_msg(d: &[u8]) -> (bool, bool) {
                             j
                         } else {
                             t.push(TIcon { hwnd: h, uid, guid, pid, icon: null_mut(), cb: 0, ver: 0, hidden: false, tip: String::new(), key: n.to_string() });
+                            crate::snip::tray_app(n);
                             changed = true;
                             t.len() - 1
                         }

@@ -72,13 +72,48 @@ fn fresh(seen: &mut Option<Vec<u32>>, now: &[Note]) -> Vec<Note> {
     old.map(|o| now.iter().filter(|n| !o.contains(&n.id)).cloned().collect()).unwrap_or_default()
 }
 
+/// The state of Windows' notification store: the header of the store's SQLite index, which every change rewrites. Reading
+/// these 48 bytes takes a fraction of a millisecond, asking for the list some 14 ms of processor time. None: not readable.
+fn store_state() -> Option<[u8; 48]> {
+    use std::io::Read;
+    let file = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Microsoft\Windows\Notifications\wpndatabase.db-shm");
+    let mut b = [0; 48];
+    std::fs::File::open(file).ok()?.read_exact(&mut b).ok()?;
+    Some(b)
+}
+
+/// Which looks are worth asking Windows for the list.
+struct Looks {
+    state: Option<[u8; 48]>,
+    same: u32, // looks since `state` last changed
+}
+
+impl Looks {
+    /// `now` is the store's state at this look. Asked when it changed and once more after that (the list may follow the
+    /// store by a moment); otherwise every eighth time, should the store not tell. A store that cannot be read: always.
+    fn ask(&mut self, now: Option<[u8; 48]>) -> bool {
+        if now.is_none() || now != self.state {
+            (self.state, self.same) = (now, 0);
+            return true;
+        }
+        self.same += 1;
+        self.same == 1 || self.same.is_multiple_of(8)
+    }
+}
+
+static LOOKS: Mutex<Looks> = Mutex::new(Looks { state: None, same: 0 });
+
 /// Looks for new notifications and tells the bar; nothing pops up over a game, a presentation or in quiet hours.
-// shortcut: asked every 4 s; Windows gives its own event only to packaged apps
+// shortcut: called every 4 s; Windows gives its own event only to packaged apps
 pub fn poll() {
     if BUSY.swap(true, Relaxed) {
         return;
     }
     std::thread::spawn(|| {
+        if !LOOKS.lock().unwrap().ask(store_state()) {
+            BUSY.store(false, Relaxed);
+            return;
+        }
         unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
         if let Ok(Some(v)) = read() {
             let new = fresh(&mut SEEN.lock().unwrap(), &v);
@@ -131,6 +166,22 @@ mod tests {
         assert!(super::fresh(&mut seen, &[n(1), n(2)]).is_empty()); // the bar just started
         assert_eq!(ids(super::fresh(&mut seen, &[n(3), n(2)])), [3]);
         assert!(super::fresh(&mut seen, &[n(2)]).is_empty());
+    }
+
+    #[test]
+    fn windows_is_asked_when_the_store_changed_and_now_and_then() {
+        let mut l = super::Looks { state: None, same: 0 };
+        let (a, b) = (Some([1; 48]), Some([2; 48]));
+        assert!(l.ask(a)); // the bar just started
+        assert!(l.ask(a)); // once more after a change
+        assert!((2..8).all(|_| !l.ask(a)));
+        assert!(l.ask(a)); // the eighth look without a change
+        assert!(!l.ask(a));
+        assert!(l.ask(b));
+        assert!(l.ask(b));
+        assert!(!l.ask(b));
+        assert!(l.ask(None) && l.ask(None) && l.ask(None)); // unreadable: as often as before
+        assert!(l.ask(b));
     }
 
     #[test]

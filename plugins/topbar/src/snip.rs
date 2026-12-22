@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 
 static EXTERNAL_CAPTURE: AtomicBool = AtomicBool::new(false);
+static WATCHER: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
 
 pub(crate) fn external_capture_running() -> bool {
     EXTERNAL_CAPTURE.load(Relaxed)
@@ -22,15 +23,33 @@ fn matching_process_in_session(session: u32, matches: impl Fn(&str) -> bool) -> 
     winrust_common::proc::list().into_iter().any(|(pid, name)| matches(&name) && session_of(pid) == Some(session))
 }
 
+/// How long until the process list is read again, in seconds. These tools live in the tray and `tray_app` wakes the
+/// watcher for them, so without one the list is only read now and then (for a tool whose icon is switched off); with one
+/// running it is read often, to give the key back soon after the tool quits.
+fn next_look(running: bool) -> u64 {
+    if running { 2 } else { 15 }
+}
+
 /// The low-level keyboard hook must not enumerate processes on a key press.
 pub(crate) fn watch_external_capture() {
-    std::thread::spawn(|| {
+    let watcher = std::thread::spawn(|| {
         let Some(session) = session_of(std::process::id()) else { return };
         loop {
-            EXTERNAL_CAPTURE.store(matching_process_in_session(session, is_external_capture_exe), Relaxed);
-            std::thread::sleep(std::time::Duration::from_secs(2));
+            let running = matching_process_in_session(session, is_external_capture_exe);
+            EXTERNAL_CAPTURE.store(running, Relaxed);
+            std::thread::park_timeout(std::time::Duration::from_secs(next_look(running)));
         }
     });
+    let _ = WATCHER.set(watcher.thread().clone());
+}
+
+/// A program put an icon into the tray (`exe` is its file name): a capture tool is noticed at once.
+pub(crate) fn tray_app(exe: &str) {
+    if is_external_capture_exe(exe) {
+        if let Some(watcher) = WATCHER.get() {
+            watcher.unpark();
+        }
+    }
 }
 
 const VK_SNAPSHOT: u32 = 0x2C; // PrtSc
@@ -172,6 +191,13 @@ mod tests {
         assert!(is_external_capture_exe("Greenshot.exe"));
         assert!(!is_external_capture_exe("ShareX-helper.exe"));
         assert!(!is_external_capture_exe("SnippingTool.exe"));
+        assert!(is_external_capture_exe("sharex.exe")); // as the tray names it
+    }
+
+    #[test]
+    fn the_process_list_is_read_often_only_while_a_capture_tool_runs() {
+        assert!(next_look(true) <= 2);
+        assert!(next_look(false) > next_look(true));
     }
 
     #[test]

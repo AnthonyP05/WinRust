@@ -117,7 +117,16 @@ pub(super) unsafe fn icon_of(h: HWND) -> HICON {
     for which in [1usize, 2, 0] {
         // ICON_BIG, ICON_SMALL2, ICON_SMALL
         let mut r = 0usize;
-        SendMessageTimeoutW(h, WM_GETICON, which, 0, SMTO_ABORTIFHUNG, 40, &mut r);
+        if SendMessageTimeoutW(h, WM_GETICON, which, 0, SMTO_ABORTIFHUNG, 40, &mut r) == 0 {
+            // a busy app: the two other questions would hold the bar for 40 ms each as well. The icon it had stays
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, &mut pid);
+            let last = META.with_borrow(|m| m.get(&(h as usize)).filter(|e| e.0 == pid).map_or(null_mut(), |e| e.3));
+            if !last.is_null() {
+                return last;
+            }
+            break;
+        }
         if r != 0 {
             return r as HICON;
         }
