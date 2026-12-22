@@ -98,7 +98,7 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
         EndPaint(hw, &ps);
         return;
     }
-    BUSY.set(false);
+    BUSY.set(GROW.get().is_some());
     LATER.set(0);
     // Keep the many antialiased GDI+ writes in a CPU-accessible DIB.
     let (bmp, bits) = crate::mac::dib(wdc, cr.right, cr.bottom);

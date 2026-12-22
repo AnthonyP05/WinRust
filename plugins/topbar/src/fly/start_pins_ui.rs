@@ -950,7 +950,7 @@ pub(super) fn group_member_glide_key(path: &str) -> String {
     format!("m:{}", path.to_lowercase())
 }
 
-fn tile_glide_current(key: &str, now: std::time::Instant) -> (f32, f32) {
+pub(super) fn tile_glide_current(key: &str, now: std::time::Instant) -> (f32, f32) {
     TILE_GLIDE.with_borrow(|m| {
         let Some(&(dx, dy, t0)) = m.get(key) else { return (0.0, 0.0) };
         let elapsed = now.saturating_duration_since(t0).as_secs_f32() * 1000.0;
@@ -980,7 +980,7 @@ pub(super) fn tile_glide_offset(key: &str, now: std::time::Instant) -> (i32, i32
 }
 
 /// Shared diff helper that seeds `TILE_GLIDE` offsets from previous visual positions to new slot origins.
-fn seed_tile_glide(old_pos: &[(String, f32, f32)], new_slots: impl Iterator<Item = (String, i32, i32)>, now: std::time::Instant) {
+pub(super) fn seed_tile_glide(old_pos: &[(String, f32, f32)], new_slots: impl Iterator<Item = (String, i32, i32)>, now: std::time::Instant) {
     let old_map: HashMap<&str, (f32, f32)> = old_pos.iter().map(|(k, x, y)| (k.as_str(), (*x, *y))).collect();
     TILE_GLIDE.with_borrow_mut(|m| {
         for (key, nx, ny) in new_slots {

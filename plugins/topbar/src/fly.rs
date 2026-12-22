@@ -135,6 +135,7 @@ const WM_APP_APPS: u32 = WM_APP + 21;
 
 /// Start's height below its app list: the gap and the power buttons.
 const START_FOOT: i32 = 112;
+const WIFI_KNOB: i32 = 1_500_000; // the glide (`hv`) of the switch in the list of networks
 const GRID_COLS: usize = 6;
 const GRID_H: i32 = 82;
 
@@ -150,8 +151,10 @@ thread_local! {
     static REM_TEXT: RefCell<String> = const { RefCell::new(String::new()) }; // the reminder being typed
     static REM_PAST: Cell<bool> = const { Cell::new(false) }; // the last Add was refused: that time has passed
     static NETS: RefCell<Vec<Net>> = const { RefCell::new(Vec::new()) };
+    static PLACES: RefCell<Vec<Place>> = const { RefCell::new(Vec::new()) }; // where each network in reach stands in the list
     static CONN: RefCell<Option<Conn>> = const { RefCell::new(None) };
     static NO_ACCESS: Cell<bool> = const { Cell::new(false) };
+    static WIFI_ON: Cell<bool> = const { Cell::new(true) }; // the list's switch as last seen: shown until the first reply
     static NET_READY: Cell<bool> = const { Cell::new(false) };
     static BRIGHT: Cell<i32> = const { Cell::new(-1) }; // -1 = no controllable display
     static PASS: RefCell<Option<(usize, String)>> = const { RefCell::new(None) };
@@ -176,6 +179,7 @@ thread_local! {
     static CAL_MINI: Cell<bool> = const { Cell::new(false) }; // the calendar shows the month alone (opened from the island's date)
     static CONFIRM: Cell<i32> = const { Cell::new(-1) }; // 0..4 (the power index) while Start asks "really?", else -1
     static FIN: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // where the open flyout rests
+    static GROW: Cell<Option<Grow>> = const { Cell::new(None) }; // the open list on its way to another height
     static FIN_TOP: Cell<bool> = const { Cell::new(false) }; // fixed top rather than fixed bottom on resize
     static ICON_WAIT: Cell<bool> = const { Cell::new(false) }; // ICON_TIMER runs on the open panel
     static T0: Cell<u64> = const { Cell::new(0) }; // when it started opening
@@ -378,6 +382,13 @@ pub fn note(s: &str) {
 
 static EXE_GEN: AtomicU64 = AtomicU64::new(0);
 static LOOSE_WORK: OnceLock<(Mutex<Option<(u64, String, isize)>>, Condvar)> = OnceLock::new();
+
+/// A network's place in the Wi-Fi list.
+struct Place {
+    ssid: String,
+    q: i32, // the signal it is sorted by
+    shown: Option<u64>, // its row fades in from this moment
+}
 
 struct NetworkSnapshot {
     nets: Vec<Net>,
@@ -1022,8 +1033,47 @@ unsafe fn place_menu(cx: i32, bar: RECT, top: bool) {
     settle(x, y, w, h);
 }
 
-/// Preserve the monitor and the edge the flyout was attached to, including during its slide-in.
+/// A list's panel (networks, Bluetooth) that glides to the height its rows need, in logical px.
+#[derive(Clone, Copy)]
+struct Grow {
+    since: u64,
+    from: i32,
+    to: i32,
+    h: i32, // now
+}
+
+const GROW_MS: f32 = 200.0;
+
+/// The height of a list's panel that needs `to`: on its way there while it grows.
+fn grown(to: i32) -> i32 {
+    GROW.get().filter(|g| g.to == to).map_or(to, |g| g.h)
+}
+
+/// The open panel `hw` takes the height its contents need now; a list of networks or devices glides there.
 unsafe fn resize_state_panel(hw: HWND, k: Kind) {
+    let mut r: RECT = zeroed();
+    if matches!(k, Kind::Wifi | Kind::Bt) && !crate::mac() && winrust_common::motion::enabled() && GetClientRect(hw, &mut r) != 0 {
+        let (from, to) = ((r.bottom as f32 / SCALE.get()).round() as i32, size(k).1);
+        // `size` gives the way's present height while the goal is the same: only a new goal starts anew
+        if from != to {
+            GROW.set(Some(Grow { since: now_ms(), from, to, h: from }));
+        }
+        return;
+    }
+    fit_panel(hw, k);
+}
+
+/// The next step of a panel that grows.
+unsafe fn grow_step(hw: HWND, k: Kind) {
+    let Some(mut g) = GROW.get() else { return };
+    let t = (now_ms().saturating_sub(g.since) as f32 / GROW_MS).min(1.0);
+    g.h = g.from + ((g.to - g.from) as f32 * (1.0 - (1.0 - t).powi(3))).round() as i32;
+    GROW.set((t < 1.0).then_some(g));
+    fit_panel(hw, k);
+}
+
+/// Preserve the monitor and the edge the flyout was attached to, including during its slide-in.
+unsafe fn fit_panel(hw: HWND, k: Kind) {
     let (w, h) = (sc(size(k).0), sc(size(k).1));
     let mut r: RECT = zeroed();
     if GetClientRect(hw, &mut r) == 0 || (r.right, r.bottom) == (w, h) { return; }
@@ -1150,9 +1200,11 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
             Kind::Wifi => {
                 // Until the first reply, do not offer an adapter/network from a previous opening.
                 NETS.set(Vec::new());
+                PLACES.set(Vec::new());
                 CONN.set(None);
                 NO_ACCESS.set(false);
                 NET_READY.set(false);
+                HV.with_borrow_mut(|m| m.insert(WIFI_KNOB, (WIFI_ON.get() as u8 as f32, now_ms()))); // the knob is where it was, it does not come over
             }
             Kind::Bt => {
                 BT_DEVS.set(Vec::new());
@@ -1256,6 +1308,7 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
             FIN_TOP.set(at_top());
             T0.set(now_ms());
             ICON_WAIT.set(false);
+            GROW.set(None);
             if !glass {
                 SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
             }
@@ -1864,7 +1917,10 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         WM_DROPFILES => on_files(hw, wp as HDROP),
         WM_TIMER if wp == 2 => {
-            InvalidateRect(hw, null(), 0);
+            let grows = GROW.get().is_some();
+            grow_step(hw, k);
+            // the new size and what is in it in one go
+            RedrawWindow(hw, null(), null_mut(), if grows { RDW_INVALIDATE | RDW_UPDATENOW } else { RDW_INVALIDATE });
         }
         WM_TIMER if wp == CARET_TIMER_ID => {
             CARET_ON.set(!CARET_ON.get());

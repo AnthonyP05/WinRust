@@ -191,13 +191,66 @@ pub(super) unsafe fn read_nets(scan: bool) -> NetworkSnapshot {
             conn = c;
         }
     });
-    nets.sort_by_key(|n| (!n.connected, -n.q));
-    nets.truncate(7);
     NetworkSnapshot { nets, conn, denied }
 }
 
-pub(super) unsafe fn apply_networks(n: NetworkSnapshot) {
+const NETS_MAX: usize = 7; // rows of the list
+const NEW_PLACE: i32 = 20; // a signal this many percent from the one its row was placed by gives it a new place
+
+/// Sorts `nets` for the list: the connected one, then by signal. A signal is never still, and sorted by every reading the
+/// rows changed places under the pointer: a row stays where it is until its signal has really changed.
+fn keep_places(places: &mut Vec<Place>, nets: &mut Vec<Net>, now: u64) {
+    let first = places.is_empty();
+    places.retain(|p| nets.iter().any(|n| n.ssid == p.ssid));
+    for n in nets.iter() {
+        match places.iter_mut().find(|p| p.ssid == n.ssid) {
+            Some(p) if (p.q - n.q).abs() >= NEW_PLACE => p.q = n.q,
+            Some(_) => {}
+            None => places.push(Place { ssid: n.ssid.clone(), q: n.q, shown: None }),
+        }
+    }
+    let placed = |n: &Net| places.iter().find(|p| p.ssid == n.ssid).map_or(0, |p| p.q);
+    nets.sort_by_key(|n| (!n.connected, -placed(n)));
+    nets.truncate(NETS_MAX);
+    for p in places.iter_mut() {
+        // the first rows fade in one after another, a network found later when it comes
+        p.shown = nets.iter().position(|n| n.ssid == p.ssid).map(|i| p.shown.unwrap_or(if first { now + 40 * i as u64 } else { now }));
+    }
+}
+
+fn row_key(ssid: &str) -> String {
+    format!("wifi:{ssid}")
+}
+
+/// How far the row of `ssid` has faded in (0 to 1).
+pub(super) unsafe fn row_ink(ssid: &str) -> f32 {
+    let shown = PLACES.with_borrow(|p| p.iter().find(|p| p.ssid == ssid).and_then(|p| p.shown));
+    let Some(since) = shown.filter(|_| winrust_common::motion::enabled()) else { return 1.0 };
+    ease((now_ms().saturating_sub(since) as f32 / 220.0).min(1.0))
+}
+
+/// How far (px) the row of `ssid` still is from its place.
+pub(super) fn row_glide(ssid: &str) -> i32 {
+    tile_glide_offset(&row_key(ssid), std::time::Instant::now()).1
+}
+
+/// The top of each row, by its glide's key.
+fn row_tops() -> Vec<(String, i32)> {
+    let rows = wifi_rows().0;
+    NETS.with_borrow(|nets| nets.iter().zip(rows).map(|(n, (top, _))| (row_key(&n.ssid), sc(top))).collect())
+}
+
+pub(super) unsafe fn apply_networks(mut n: NetworkSnapshot) {
+    let now = std::time::Instant::now();
+    let before: Vec<_> = row_tops().into_iter().map(|(k, y)| {
+        let y = y as f32 + tile_glide_current(&k, now).1;
+        (k, 0.0, y)
+    }).collect();
+    PLACES.with_borrow_mut(|p| keep_places(p, &mut n.nets, now_ms()));
     NETS.set(n.nets);
+    if FLY.get() == Some(Kind::Wifi) && winrust_common::motion::enabled() {
+        seed_tile_glide(&before, row_tops().into_iter().map(|(k, y)| (k, 0, y)), now);
+    }
     CONN.set(n.conn);
     NO_ACCESS.set(n.denied);
     NET_READY.set(true);
@@ -359,6 +412,28 @@ mod tests {
         assert!(a.contains("41FE") && b.contains("41FF"), "{a} {b}");
         assert_eq!(ssid_hex(&[0x41, 0xFE]), "41FE");
         assert_eq!(ssid_label(b""), "");
+    }
+
+    #[test]
+    fn a_row_keeps_its_place_until_its_signal_has_really_changed() {
+        let mut places = Vec::new();
+        let mut look = |now: u64, seen: &[(&str, i32, bool)]| {
+            let mut v = seen.iter().map(|&(s, q, connected)| Net { ssid: s.into(), raw: s.into(), q, secure: true, profile: None, connected, auth: 7, g: unsafe { zeroed() } }).collect();
+            keep_places(&mut places, &mut v, now);
+            let order: String = v.iter().map(|n| n.ssid.as_str()).collect();
+            let shown: Vec<_> = v.iter().map(|n| places.iter().find(|p| p.ssid == n.ssid).unwrap().shown.unwrap()).collect();
+            (order, shown)
+        };
+        // the first list: by signal, its rows one after another
+        assert_eq!(look(1000, &[("a", 70, false), ("b", 80, false), ("c", 40, false)]), ("bac".into(), vec![1000, 1040, 1080]));
+        assert_eq!(look(2000, &[("a", 85, false), ("b", 75, false), ("c", 45, false)]).0, "bac"); // stronger now, but not by much
+        // a new one takes its place by its signal and fades in now; the others do not again
+        assert_eq!(look(3000, &[("a", 85, false), ("b", 75, false), ("c", 45, false), ("d", 60, false)]), ("badc".into(), vec![1000, 1040, 3000, 1080]));
+        assert_eq!(look(4000, &[("a", 85, false), ("b", 50, false), ("c", 45, true), ("d", 60, false)]).0, "cadb"); // "b" lost much of its signal, "c" is connected
+        // more than fit: the weak ones at the end do not take turns
+        let many = |x, y| ["1", "2", "3", "4", "5", "6"].map(|s| (s, 90, false)).into_iter().chain([("x", x, false), ("y", y, false)]).collect::<Vec<_>>();
+        assert_eq!(look(5000, &many(31, 30)).0, "123456x");
+        assert_eq!(look(6000, &many(30, 35)).0, "123456x");
     }
 
     #[test]

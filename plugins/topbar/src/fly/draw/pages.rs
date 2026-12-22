@@ -417,7 +417,10 @@ pub(super) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small:
     let over = OVER.get();
     let hot = |a: Act| over == Some(a);
     let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
-        let on = NETS.with_borrow(|n| !n.is_empty()) || WIFI.get() >= 0;
+        if NET_READY.get() {
+            WIFI_ON.set(NETS.with_borrow(|n| !n.is_empty()) || WIFI.get() >= 0);
+        }
+        let on = WIFI_ON.get();
         let state = net();
         // header: the title, and a status line only when it says something the list does not
         let note = NOTE.with_borrow(|n| n.clone());
@@ -460,7 +463,7 @@ pub(super) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small:
         }
         // switch: the track fades to the accent, a white knob glides across
         let sw = r(w - 58, 18, w - 16, 42);
-        let ts = ease(hv(1_500_000, on));
+        let ts = ease(hv(WIFI_KNOB, on));
         let swh = sw.bottom - sw.top;
         fill(dc, sw, mix(mix(card, pal().text, 0.18), pal().accent, ts), swh);
         let kr = swh / 2 - sc(2);
@@ -491,8 +494,10 @@ pub(super) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small:
             let (rows, label, _) = wifi_rows();
             let conn = CONN.with_borrow(|c| c.as_ref().map(|c| (c.q, c.phy, c.rx, c.tx)));
             let joining = CONNECTING.with_borrow(|c| c.as_ref().map(|c| c.0.clone()));
-            let age = now_ms().saturating_sub(T0.get()) as f32;
             let now = now_ms();
+            // while the panel grows its foot is already at the bottom: the rows come out from behind it
+            let saved_dc = SaveDC(dc);
+            IntersectClipRect(dc, 0, 0, sc(w), sc(size(k).1 - 46));
             NETS.with_borrow(|nets| {
                 if nets.is_empty() {
                     SelectObject(dc, f_txt);
@@ -515,9 +520,9 @@ pub(super) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small:
                     surface(dc, r(12, rows[a].0, w - 12, rows[b].1), card, sc(14));
                 }
                 for (i, n) in nets.iter().enumerate() {
-                    let rc = rs[i].0;
-                    // rows fade in one after another when the panel opens (all there at once with animation effects off)
-                    let t = if winrust_common::motion::enabled() { ease(((age - 40.0 * i as f32) / 220.0).clamp(0.0, 1.0)) } else { 1.0 };
+                    let dy = row_glide(&n.ssid);
+                    let rc = RECT { top: rs[i].0.top + dy, bottom: rs[i].0.bottom + dy, ..rs[i].0 };
+                    let t = row_ink(&n.ssid);
                     if t < 1.0 {
                         BUSY.set(true);
                     }
@@ -595,6 +600,7 @@ pub(super) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small:
                     }
                 }
             });
+            RestoreDC(dc, saved_dc);
         }
         if let Some(&(lr, la)) = rs.iter().find(|(_, a)| matches!(a, Act::Settings(_))) {
             g(la, lr, pal().bg, mix(pal().bg, pal().text, 0.05), sc(10));
