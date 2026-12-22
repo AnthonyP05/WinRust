@@ -2,6 +2,7 @@
 //! (split out of main.rs; shares its items through `super::*`).
 
 use super::*;
+use alt_order::{Mouse, Pointer};
 
 thread_local! {
     pub(super) static SWWND: Cell<HWND> = const { Cell::new(null_mut()) }; // the Alt+Tab switcher
@@ -10,9 +11,9 @@ thread_local! {
     pub(super) static SW_CARDS: RefCell<(Vec<RECT>, Vec<Option<thumbs::Thumbnail>>)> = const { RefCell::new((Vec::new(), Vec::new())) }; // card rects, DWM previews
     pub(super) static SW_HOVER: Cell<Option<usize>> = const { Cell::new(None) };
     pub(super) static SW_CLOSE_PRESS: Cell<Option<HWND>> = const { Cell::new(None) };
-    // where the pointer was when the cards were laid out: a window appearing under a still pointer gets a WM_MOUSEMOVE,
-    // which must not pick the card under it (#183, #116); None once the pointer really moved
-    pub(super) static SW_PT: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+    // where the pointer was when the cards were laid out or a key chose one: a window appearing under a still pointer gets a
+    // WM_MOUSEMOVE, which must not pick the card under it (#183, #116)
+    pub(super) static SW_PT: Cell<Pointer> = const { Cell::new(Pointer::rest((0, 0), None, 0)) };
     // a game's cursor clip when the switcher opened, and its window: put back on close when we return to it
     pub(super) static SW_CLIP: Cell<Option<(RECT, HWND)>> = const { Cell::new(None) };
 }
@@ -95,14 +96,22 @@ pub(super) unsafe fn alt_tab(back: bool) {
         }
     } else {
         SW.with_borrow_mut(|(v, i)| *i = if back { (*i + v.len() - 1) % v.len() } else { (*i + 1) % v.len() });
+        keys_lead(sw);
     }
     InvalidateRect(sw, null(), 0);
+}
+
+/// A key chooses, not the pointer: that one rests where it is now.
+unsafe fn keys_lead(sw: HWND) {
+    let (p, mut r) = (cursor(), zeroed::<RECT>());
+    GetWindowRect(sw, &mut r);
+    let card = SW_CARDS.with_borrow(|(cards, _)| thumbs::card_at(cards, p.0 - r.left, p.1 - r.top));
+    SW_PT.set(Pointer::rest(p, card, now_ms()));
 }
 
 /// Sizes the switcher for its windows (centered on its monitor) and puts the live previews on the cards.
 pub(super) unsafe fn sw_layout(sw: HWND) {
     SW_HOVER.set(None);
-    SW_PT.set(Some(cursor()));
     let mon = SW_MON.get();
     let (scr, sch) = (mon.right - mon.left, mon.bottom - mon.top);
     let pad = sc(thumbs::GAP) + sc(4);
@@ -116,6 +125,7 @@ pub(super) unsafe fn sw_layout(sw: HWND) {
     SetWindowPos(sw, HWND_TOPMOST, mon.left + (scr - w) / 2, mon.top + (sch - h) / 2, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     let ids = thumbs::register(sw, &wins, &rects);
     SW_CARDS.set((rects, ids));
+    keys_lead(sw);
 }
 
 /// Request a normal close without activating the target. The app may cancel, so wait for its window to go away.
@@ -190,16 +200,17 @@ pub(super) unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
         thumbs::CARD_ICON_READY => thumbs::take_exe_icons(),
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as isize,
         WM_MOUSEMOVE => {
-            if SW_PT.get().is_some_and(|p| nudged(p, cursor(), sc(10))) {
+            let (hit, mut pointer) = (at(), SW_PT.get());
+            let mouse = pointer.at(cursor(), hit, now_ms(), sc(10));
+            SW_PT.set(pointer);
+            if mouse == Mouse::Rests {
                 return 0;
             }
-            SW_PT.set(None);
             let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
             TrackMouseEvent(&mut tme);
-            let hit = at();
             let hover_changed = SW_HOVER.replace(hit) != hit;
             // Even when hovering does not pick a window, show which card can be closed.
-            let selection_changed = opt(Opt::NoAltHover) == 0 && hit.is_some_and(|k|
+            let selection_changed = opt(Opt::NoAltHover) == 0 && mouse == Mouse::Picks && hit.is_some_and(|k|
                 SW.with_borrow_mut(|(_, i)| std::mem::replace(i, k)) != k);
             // the close box turns red under the pointer: repaint when it enters or leaves it, not only on a new card (#862)
             thread_local!(static ON_X: Cell<bool> = const { Cell::new(false) });

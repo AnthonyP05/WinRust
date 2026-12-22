@@ -1818,16 +1818,22 @@ mod tests {
             let opt = &opt_vals()[Opt::NoAltHover as usize];
             let saved = opt.swap(1, Relaxed);
             let first_card = (50 << 16) | 50;
-            SW_PT.set(Some(cursor()));
+            // the mouse was `px` from where it is now, on `card`, when a key was pressed a second ago
+            let rested = |px: i32, card| SW_PT.set(alt_order::Pointer::rest((cursor().0 - px, cursor().1), card, now_ms().saturating_sub(1000)));
+            rested(0, Some(0));
             SendMessageW(sw, WM_MOUSEMOVE, 0, first_card);
             assert!(SW_HOVER.get().is_none(), "a card appearing under a still mouse must not pick it");
-            SW_PT.set(None);
+            rested(200, None);
             SendMessageW(sw, WM_MOUSEMOVE, 0, first_card);
             assert_eq!(SW_HOVER.get(), Some(0));
             assert_eq!(SW.with_borrow(|(_, i)| *i), 1);
             SendMessageW(sw, WM_MOUSELEAVE, 0, 0);
             assert!(SW_HOVER.get().is_none());
             opt.store(0, Relaxed);
+            rested(200, Some(0));
+            SendMessageW(sw, WM_MOUSEMOVE, 0, first_card);
+            assert_eq!((SW_HOVER.get(), SW.with_borrow(|(_, i)| *i)), (Some(0), 1), "the card the mouse was on all the time is not picked");
+            rested(200, Some(1));
             SendMessageW(sw, WM_MOUSEMOVE, 0, first_card);
             assert_eq!(SW.with_borrow(|(_, i)| *i), 0, "hover still picks a window when enabled");
             opt.store(1, Relaxed);
@@ -1894,14 +1900,6 @@ mod tests {
         {
             assert_eq!(key(to), k, "{to}");
         }
-    }
-
-    #[test]
-    fn a_nudge_does_not_pick_an_alt_tab_card() {
-        assert!(super::nudged((500, 300), (500, 300), 10)); // the switcher appeared under a still pointer
-        assert!(super::nudged((500, 300), (507, 296), 10)); // the hand on the mouse while typing
-        assert!(!super::nudged((500, 300), (512, 300), 10)); // a real move: the pointer picks
-        assert!(!super::nudged((500, 300), (500, 280), 10));
     }
 
     #[test]

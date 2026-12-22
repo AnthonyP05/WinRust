@@ -1159,12 +1159,6 @@ unsafe fn tip_y(h: i32) -> (bool, i32) {
     (false, if at_top() { mt + bar_h() - bar_off() + sc(6) } else { bar_top() + bar_off() - h - sc(6) })
 }
 
-/// The pointer is still about where the switcher found it: a hand resting on the mouse while typing Alt+Tab nudges it a
-/// few px, and that must not take the pick away from the keyboard (#389). Only a real move hands it to the pointer.
-pub(super) fn nudged(at: (i32, i32), now: (i32, i32), slack: i32) -> bool {
-    (at.0 - now.0).abs() <= slack && (at.1 - now.1).abs() <= slack
-}
-
 pub(super) unsafe fn cursor() -> (i32, i32) {
     let mut p: POINT = zeroed();
     GetCursorPos(&mut p);
