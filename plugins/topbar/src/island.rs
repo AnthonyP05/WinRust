@@ -16,7 +16,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeySt
 const CLASS: &str = "topbar_island";
 const TIMER: usize = 1;
 const SNIP_TIMER: usize = 2; // the screenshot starts once the island is off the screen
-const FRAME_MS: u32 = 16;
+const FRAME_MS: u32 = 16; // `look_in`: while the shape moves, with every picture of the display instead
 const WATCH_MS: u32 = 100; // at rest: the pointer, the volume and the timer are looked at this often; nothing is drawn
 const POLL_MS: u64 = 1500; // an open island reads the media at least this often, whatever moves (the events below are faster)
 const POLL_REST_MS: u64 = 6000; // a closed one only as a net under those events: each read costs some 10 ms of processor
@@ -167,7 +167,7 @@ fn media() -> Option<crate::quick::Media> {
     crate::quick::MEDIA.lock().ok().and_then(|m| m.clone())
 }
 fn now() -> u64 {
-    unsafe { GetTickCount64() }
+    winrust_common::pace::now_ms()
 }
 
 /// A fullscreen game, video or presentation, as Windows itself reports it (QUNS_BUSY / D3D fullscreen / presentation).
@@ -342,7 +342,18 @@ pub(crate) unsafe fn update() {
         s.dirty = true;
         s.hwnd
     });
-    SetTimer(h, TIMER, FRAME_MS, None); // step() fades it in or out and slows the timer when it rests
+    look_in(h, FRAME_MS); // step() fades it in or out and slows the timer when it rests
+}
+
+/// The next WM_TIMER in `ms`, and then again: at the display's own rate for FRAME_MS, else a plain timer.
+unsafe fn look_in(h: HWND, ms: u32) {
+    if ms == FRAME_MS {
+        KillTimer(h, TIMER);
+        winrust_common::pace::start(h, TIMER);
+    } else {
+        winrust_common::pace::stop(h, TIMER);
+        SetTimer(h, TIMER, ms, None);
+    }
 }
 
 /// Reads the media session on a worker thread (WinRT calls wait); one at a time.
@@ -446,7 +457,7 @@ fn announce(glyph: &'static str, text: &str, ms: u64) {
         s.hwnd
     });
     if !h.is_null() {
-        unsafe { SetTimer(h, TIMER, FRAME_MS, None) };
+        unsafe { look_in(h, FRAME_MS) };
     }
 }
 
@@ -569,7 +580,8 @@ unsafe fn step(fs: bool) -> bool {
         let wide = playing && !timer;
         let (tw, th) = dims(size, wide, m.is_some());
         // real elapsed time: a late WM_TIMER must not slow the animation down (clamped after a rest)
-        let dt = (t.saturating_sub(s.last_frame) as f32 / 1000.0).clamp(0.004, 0.05) * speed();
+        let since = (t.saturating_sub(s.last_frame) as f32 / 1000.0).clamp(0.001, 0.05);
+        let dt = since * speed();
         s.last_frame = t;
         let animate = winrust_common::motion::enabled();
         let ta = match size {
@@ -581,7 +593,7 @@ unsafe fn step(fs: bool) -> bool {
         if animate {
             (s.w, s.vw) = spring(s.w, s.vw, tw, dt);
             (s.h, s.vh) = spring(s.h, s.vh, th, dt);
-            s.alpha += (ta - s.alpha) * 0.3;
+            s.alpha += (ta - s.alpha) * (1.0 - 0.7f32.powf(since * 62.5)); // 0.3 of the way in 16 ms
             if (s.alpha - ta).abs() < 0.01 {
                 s.alpha = ta;
             }
@@ -1099,9 +1111,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 poll_media();
             }
             if !on() && alpha == 0.0 {
-                KillTimer(h, TIMER); // switched off: nothing runs until update() is called again
+                winrust_common::pace::stop(h, TIMER); // switched off: nothing runs until update() is called again
             } else {
-                SetTimer(h, TIMER, ms, None);
+                look_in(h, ms);
             }
             0
         }
@@ -1112,7 +1124,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         }
         WM_MEDIA => {
             ST.with_borrow_mut(|s| s.dirty = true);
-            SetTimer(h, TIMER, FRAME_MS, None); // the new track at once
+            look_in(h, FRAME_MS); // the new track at once
             0
         }
         WM_KEYS => {
@@ -1127,7 +1139,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     });
                 } else {
                     ST.with_borrow_mut(|s| s.burst = now() + 500);
-                    SetTimer(h, TIMER, FRAME_MS * 2, None);
+                    look_in(h, FRAME_MS * 2);
                 }
             }
             0
@@ -1135,7 +1147,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         WM_CAPS => {
             if hud_on() {
                 ST.with_borrow_mut(|s| s.flash(G_KEYS, if wp == 1 { t!("Caps Lock включён", "Caps Lock on", tw: "Caps Lock 已開啟") } else { t!("Caps Lock выключен", "Caps Lock off", tw: "Caps Lock 已關閉") }.to_string(), -1, 1500));
-                SetTimer(h, TIMER, FRAME_MS, None);
+                look_in(h, FRAME_MS);
             }
             0
         }
@@ -1177,7 +1189,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 None => ST.with_borrow_mut(|s| s.pinned = !s.pinned),
             }
             ST.with_borrow_mut(|s| (s.dirty, s.moved) = (true, now())); // a click is the pointer at work, like a move
-            SetTimer(h, TIMER, FRAME_MS, None);
+            look_in(h, FRAME_MS);
             0
         }
         WM_RBUTTONUP => {
@@ -1190,7 +1202,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 }
                 s.dirty = true;
             });
-            SetTimer(h, TIMER, FRAME_MS, None);
+            look_in(h, FRAME_MS);
             0
         }
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
@@ -1203,7 +1215,7 @@ pub(crate) unsafe fn wake() {
     let h = ST.with_borrow(|s| s.hwnd);
     if !h.is_null() {
         retop(h);
-        SetTimer(h, TIMER, FRAME_MS, None);
+        look_in(h, FRAME_MS);
     }
 }
 

@@ -776,8 +776,8 @@ pub fn close() {
         if winrust_common::motion::enabled() {
             GHOST.set((h, now_ms(), FIN.get()));
             KillTimer(h, 1);
-            KillTimer(h, 2);
-            SetTimer(h, 3, 15, None);
+            winrust_common::pace::stop(h, 2);
+            winrust_common::pace::start(h, 3);
         } else {
             DestroyWindow(h); // with Windows' animation effects off there is no fade-out
         }
@@ -817,7 +817,7 @@ unsafe fn anim_step(hw: HWND) {
                 let (x, y) = FIN.get();
                 SetWindowPos(hw, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
-            KillTimer(hw, 3);
+            winrust_common::pace::stop(hw, 3);
         }
         return;
     }
@@ -829,9 +829,9 @@ unsafe fn anim_step(hw: HWND) {
             let (x, y) = FIN.get();
             SetLayeredWindowAttributes(hw, 0, 255, LWA_ALPHA);
             SetWindowPos(hw, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-            KillTimer(hw, 3);
+            winrust_common::pace::stop(hw, 3);
         } else {
-            KillTimer(hw, 3);
+            winrust_common::pace::stop(hw, 3);
         }
         return;
     }
@@ -849,10 +849,10 @@ unsafe fn anim_step(hw: HWND) {
         let (x, y) = FIN.get();
         SetWindowPos(hw, null_mut(), x, y + ((1.0 - p) * sc(14) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         if now.saturating_sub(T0.get()) >= 220 {
-            KillTimer(hw, 3);
+            winrust_common::pace::stop(hw, 3);
         }
     } else {
-        KillTimer(hw, 3);
+        winrust_common::pace::stop(hw, 3);
     }
 }
 
@@ -1292,7 +1292,7 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
             SetTimer(hw, 1, 1000, None);
         }
         if animate || glass {
-            SetTimer(hw, 3, 15, None);
+            winrust_common::pace::start(hw, 3);
         }
     }
 }

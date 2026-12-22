@@ -65,3 +65,15 @@ through `t!`/`tf!` with all languages. Without `ja:`/`pt:`/`zh:` and the other t
 
 `README*.md` and `ROADMAP*.md` have several language versions. Change them together. Benchmarks in the README change only after a new
 real measurement (`scripts\bench.ps1`). The note about the unsigned exe and SmartScreen stays until the exe is signed.
+
+## Animation frames
+
+- `common::pace` sends the WM_TIMERs of an animation at the display's own rate, 60 to 500 a second. A handler that moves something by
+  a fixed step per tick runs four times as fast on a 240 Hz display: go by the time that has passed (`pace::now_ms`; GetTickCount64
+  moves on only 64 times a second). `KillTimer` does not end a `pace::start`, `pace::stop` does.
+- What only blinks or counts is no animation. Ask for the paint when the picture changes (`every` in `topbar/src/fly/draw.rs`), not
+  for one per frame.
+- The back buffer is a DIB section. A `CreateCompatibleBitmap` lies on the graphics card, and GDI+, icons and the texts read every
+  rectangle back from there: the same frame took up to three times as long.
+- Reading values from Windows in a painter costs more than drawing them (a page of Settings: 8 ms against 1). Read them when they
+  change, not once per frame.

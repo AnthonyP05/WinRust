@@ -9,7 +9,6 @@ const DOCK_SHOW_MS: f32 = 200.0;
 const DOCK_HIDE_MS: f32 = 150.0;
 const BAR_SHOW_MS: f32 = 380.0;
 const BAR_HIDE_MS: f32 = 240.0;
-const BAR_TIMER_MS: u32 = 4;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct BarSlide {
@@ -192,30 +191,9 @@ pub(super) fn should_start_slide(active: Option<BarSlide>, cur: f32, target: f32
     cur != target && !active.is_some_and(|s| s.target == target)
 }
 
-unsafe fn set_hi_res_timer(on: bool) {
-    thread_local!(static ACTIVE: Cell<bool> = const { Cell::new(false) });
-    if ACTIVE.replace(on) == on {
-        return;
-    }
-    type TimePeriod = unsafe extern "system" fn(u32) -> u32;
-    static FNS: std::sync::OnceLock<(Option<TimePeriod>, Option<TimePeriod>)> = std::sync::OnceLock::new();
-    let (begin, end) = *FNS.get_or_init(|| {
-        let dll = LoadLibraryW(wide("winmm.dll").as_ptr());
-        if dll.is_null() {
-            return (None, None);
-        }
-        let load = |name: &[u8]| GetProcAddress(dll, name.as_ptr()).map(|f| std::mem::transmute::<_, TimePeriod>(f));
-        (load(b"timeBeginPeriod\0"), load(b"timeEndPeriod\0"))
-    });
-    if let Some(f) = if on { begin } else { end } {
-        f(1);
-    }
-}
-
 unsafe fn finish_bar_slide(hwnd: HWND) {
     BAR_SLIDE.set(None);
-    set_hi_res_timer(false);
-    KillTimer(hwnd, 5);
+    winrust_common::pace::stop(hwnd, 5);
     if WIN_DIRTY.get() {
         SetTimer(hwnd, 8, 1, None);
     }
@@ -232,16 +210,14 @@ pub(super) unsafe fn bar_anim(hwnd: HWND) {
     }
     let (show_ms, hide_ms) = slide_durations();
     BAR_SLIDE.set(Some(BarSlide { t0: now_ms(), p0: cur, target, show_ms, hide_ms, last_pos: None }));
-    set_hi_res_timer(true);
-    SetTimer(hwnd, 5, BAR_TIMER_MS, None);
+    winrust_common::pace::start(hwnd, 5);
 }
 
 pub(super) unsafe fn bar_step(hwnd: HWND) {
     let target = bar_target();
     let now = now_ms();
     let Some(mut slide) = BAR_SLIDE.get() else {
-        KillTimer(hwnd, 5);
-        set_hi_res_timer(false);
+        winrust_common::pace::stop(hwnd, 5);
         return;
     };
     if slide.target != target {

@@ -148,7 +148,7 @@ pub(crate) unsafe fn update() {
     });
     if v <= 0.0 {
         if !hwnd.is_null() {
-            KillTimer(hwnd, 1);
+            winrust_common::pace::stop(hwnd, 1);
             if ST.with_borrow_mut(|s| std::mem::replace(&mut s.shown, false)) {
                 ShowWindow(hwnd, SW_HIDE);
                 liquid::forget(hwnd); // its glass is made anew, for what is behind it then
@@ -235,9 +235,9 @@ pub(crate) unsafe fn update() {
         }
     });
     if v < 1.0 && p <= 0.0 {
-        SetTimer(hwnd, 1, 15, None);
+        winrust_common::pace::start(hwnd, 1);
     } else {
-        KillTimer(hwnd, 1);
+        winrust_common::pace::stop(hwnd, 1);
     }
 }
 

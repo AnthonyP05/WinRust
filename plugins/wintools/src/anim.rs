@@ -42,7 +42,7 @@ unsafe extern "system" fn open_step(h: HWND, _: u32, id: usize, _: u32) {
     unsafe {
         SetWindowPos(h, std::ptr::null_mut(), x, y + ((1.0 - t) * px(18) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         if t >= 1.0 {
-            KillTimer(h, id);
+            winrust_common::pace::stop(h, id);
             // video and caret draw faster on a plain window
             SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) & !(WS_EX_LAYERED as isize));
             RedrawWindow_(h);
@@ -69,7 +69,7 @@ pub fn open(h: HWND) {
     }
     alpha(h, 0);
     OPENING.with_borrow_mut(|m| m.insert(h as isize, (Instant::now(), r.left, r.top)));
-    unsafe { SetTimer(h, 0xA11, 10, Some(open_step)) };
+    winrust_common::pace::start_proc(h, 0xA11, open_step);
 }
 
 unsafe extern "system" fn hover_step(h: HWND, _: u32, id: usize, _: u32) {
@@ -83,7 +83,7 @@ unsafe extern "system" fn hover_step(h: HWND, _: u32, id: usize, _: u32) {
     unsafe {
         windows_sys::Win32::Graphics::Gdi::InvalidateRect(h, std::ptr::null(), 0);
         if done {
-            KillTimer(h, id);
+            winrust_common::pace::stop(h, id);
         }
     }
 }
@@ -104,7 +104,7 @@ pub fn hover(h: HWND, hot: bool) -> f32 {
         (v.0, start)
     });
     if start {
-        unsafe { SetTimer(h, 0xA12, 10, Some(hover_step)) };
+        winrust_common::pace::start_proc(h, 0xA12, hover_step);
     }
     level
 }

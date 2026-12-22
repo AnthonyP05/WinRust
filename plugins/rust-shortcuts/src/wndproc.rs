@@ -1,7 +1,7 @@
 use crate::paint::{destroy_fonts, frame, paint, refresh_fonts};
 use crate::state::*;
 use crate::{wide, APP};
-use std::{mem::zeroed, ptr::null};
+use std::{mem::zeroed, ptr::null, time::Instant};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{ClientToScreen, InvalidateRect},
@@ -27,7 +27,8 @@ unsafe fn set_search_focus(hwnd: HWND, focused: bool) {
         KillTimer(hwnd, TIMER_SEARCH_CARET);
     }
     if need_anim {
-        SetTimer(hwnd, TIMER_SEARCH_ANIM, 16, None);
+        APP.with_borrow_mut(|a| a.search_anim_at = Instant::now());
+        winrust_common::pace::start(hwnd, TIMER_SEARCH_ANIM);
     }
     InvalidateRect(hwnd, null(), 0);
 }
@@ -405,12 +406,13 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             match wp {
                 TIMER_SEARCH_ANIM => {
                     let keep = APP.with_borrow_mut(|a| {
-                        let (next, keep) = step_search_anim(a.search_anim, a.search_focused, 0.11);
+                        let (next, keep) = step_search_anim(a.search_anim, a.search_focused, a.search_anim_at.elapsed().as_secs_f32() / 0.145);
+                        a.search_anim_at = Instant::now();
                         a.search_anim = next;
                         keep
                     });
                     if !keep {
-                        KillTimer(hwnd, TIMER_SEARCH_ANIM);
+                        winrust_common::pace::stop(hwnd, TIMER_SEARCH_ANIM);
                     }
                     InvalidateRect(hwnd, null(), 0);
                 }
@@ -534,7 +536,7 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             0
         }
         WM_DESTROY => {
-            KillTimer(hwnd, TIMER_SEARCH_ANIM);
+            winrust_common::pace::stop(hwnd, TIMER_SEARCH_ANIM);
             KillTimer(hwnd, TIMER_SEARCH_CARET);
             stop_recording();
             destroy_fonts();

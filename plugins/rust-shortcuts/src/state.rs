@@ -36,6 +36,7 @@ pub(crate) struct App {
     pub query: String,
     pub search_focused: bool,
     pub search_anim: f32,
+    pub search_anim_at: std::time::Instant, // its last step
     pub search_caret_on: bool,
     pub scroll: i32,
     pub hover: Option<Hit>,
@@ -60,6 +61,7 @@ impl Default for App {
             query: String::new(),
             search_focused: false,
             search_anim: 0.0,
+            search_anim_at: std::time::Instant::now(),
             search_caret_on: false,
             scroll: 0,
             hover: None,

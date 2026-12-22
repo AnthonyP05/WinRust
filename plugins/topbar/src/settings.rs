@@ -102,15 +102,22 @@ unsafe fn autoscroll(h: HWND, on: bool, x: i32, y: i32) {
         MID_ON.set(true);
         MIDS.set((x, y));
         MID_V.set(0);
+        MID_AT.set((crate::now_ms(), 0.0));
         SetCapture(h);
-        SetTimer(h, MID_TIMER, 16, None);
+        winrust_common::pace::start(h, MID_TIMER);
         InvalidateRect(h, null(), 0);
     } else if !on && MID_ON.get() {
         MID_ON.set(false);
         ReleaseCapture();
-        KillTimer(h, MID_TIMER);
+        winrust_common::pace::stop(h, MID_TIMER);
         InvalidateRect(h, null(), 0);
     }
+}
+
+/// How far (whole logical px) a scroll of `v` px every 16 ms gets in `ms`, and the part of a px left over for the next step.
+fn glide(v: i32, ms: u64, rest: f32) -> (i32, f32) {
+    let way = v as f32 * ms.min(50) as f32 / 16.0 + rest;
+    (way.trunc() as i32, way.fract())
 }
 
 /// Puts every setting of section `s` back to what a fresh install shows there. The saved looks of section 1 go
@@ -488,7 +495,8 @@ thread_local! {
     static SLIDE_T: Cell<bool> = const { Cell::new(false) }; // the slide timer is armed
     static MID_ON: Cell<bool> = const { Cell::new(false) }; // the middle button's autoscroll is on
     static MIDS: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // its anchor (device px)
-    static MID_V: Cell<i32> = const { Cell::new(0) }; // the last step it took (logical px a tick)
+    static MID_V: Cell<i32> = const { Cell::new(0) }; // the last step it took (logical px in 16 ms)
+    static MID_AT: Cell<(u64, f32)> = const { Cell::new((0, 0.0)) }; // when that was, and the part of a px it left over
     static SEEK: Cell<Option<usize>> = const { Cell::new(None) }; // a search result to bring into view on the next paint (its real tops)
     static HITS: RefCell<Vec<(RECT, Hit)>> = const { RefCell::new(Vec::new()) }; // what the last paint drew where
     static TOPS: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) }; // the last paint's row tops (logical px from the first row), and the end
@@ -2189,7 +2197,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         }
         WM_CAPTURECHANGED => {
             MID_ON.set(false);
-            KillTimer(h, MID_TIMER);
+            winrust_common::pace::stop(h, MID_TIMER);
             InvalidateRect(h, null(), 0);
         }
         WM_TIMER => {
@@ -2202,10 +2210,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 let dy = ((pt.y - MIDS.get().1) as f32 / SCALE.get()) as i32;
                 let dead = sc(8);
                 MID_V.set(if dy.abs() <= dead { 0 } else { (dy - dead * dy.signum()) / 5 });
-                if MID_V.get() != 0 {
+                let (t, (was, rest)) = (crate::now_ms(), MID_AT.get());
+                let (by, rest) = glide(MID_V.get(), t.saturating_sub(was), if MID_V.get() == 0 { 0.0 } else { rest });
+                MID_AT.set((t, rest));
+                if by != 0 {
                     let total = TOPS.with_borrow(|v| v.last().copied().unwrap_or(0));
                     let max = max_scroll(total, content_h(h));
-                    SCROLL.set((SCROLL.get() + MID_V.get()).clamp(0, max));
+                    SCROLL.set((SCROLL.get() + by).clamp(0, max));
                     HOVER.set(None);
                     InvalidateRect(h, null(), 0);
                 }
@@ -2312,6 +2323,19 @@ mod tests {
         assert_eq!(slide_offset(100, 8334), 0); // home again: 8334 ms is a full out-and-back
         assert_eq!(slide_offset(100, 20_000), 80); // the second run, still inside
         assert!(slide_offset(37, 123_456) <= 37);
+    }
+
+    #[test]
+    fn the_middle_button_scrolls_as_far_at_every_frame_rate() {
+        for (v, frames, ms) in [(3, 60, 16), (3, 240, 4), (3, 137, 7), (1, 960, 1), (-7, 240, 4)] {
+            let (mut way, mut rest) = (0, 0.0);
+            for _ in 0..frames {
+                let (by, r) = glide(v, ms, rest);
+                (way, rest) = (way + by, r);
+            }
+            assert!((way as f32 - v as f32 * frames as f32 * ms as f32 / 16.0).abs() <= 1.0, "{v} {ms}: {way}");
+        }
+        assert_eq!(glide(2, 5000, 0.0).0, 6); // a long pause is not caught up on
     }
 
     #[test]

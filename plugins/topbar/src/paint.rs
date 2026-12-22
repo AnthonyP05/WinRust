@@ -569,6 +569,12 @@ pub(crate) fn bar_alpha() -> u8 {
     ((255 * i18n::style::bar_opacity() as u32 / 100) as u8).max(1)
 }
 
+/// The part of its way to its slot a button goes in `ms`: 30 % in each 64th of a second, at any frame rate.
+fn glide_part(ms: u64) -> f32 {
+    let ms = if ms > 100 { 15.6 } else { ms as f32 }; // the first picture after a rest
+    1.0 - 0.7f32.powf(ms / 15.6)
+}
+
 pub(super) unsafe fn paint(hwnd: HWND) {
     let _t = liquid::Span::new("bar-frame");
     let mut ps: PAINTSTRUCT = zeroed();
@@ -581,6 +587,8 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         return;
     }
     BUSY.set(false);
+    let now = now_ms();
+    GLIDE.set((now, glide_part(now.saturating_sub(GLIDE.get().0))));
     let alpha = bar_alpha();
     let dib = style().glass() || alpha < 255;
     let (dc, bits) = FRAME.with(|slot| frame_buffer(slot, wdc, cr.right, h, dib));
@@ -802,9 +810,9 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     }
     SelectObject(dc, of);
     if BUSY.get() {
-        SetTimer(hwnd, 4, 16, None); // next animation frame
+        winrust_common::pace::start(hwnd, 4); // next animation frame
     } else {
-        KillTimer(hwnd, 4);
+        winrust_common::pace::stop(hwnd, 4);
     }
     // the charging bars move: a repaint per step, only while charging
     let (pct, ac) = BAT.get();
@@ -866,6 +874,15 @@ mod tests {
             DeleteObject(second);
             DeleteDC(dc);
         }
+    }
+
+    #[test]
+    fn a_button_glides_as_far_at_every_frame_rate() {
+        let left = |ms: u64, n: u32| (1.0 - super::glide_part(ms)).powi(n as i32); // of its way, after n pictures
+        assert!((left(4, 39) - left(12, 13)).abs() < 0.001); // 156 ms, ten of the old 15.6 ms steps
+        assert!((left(4, 39) - 0.7f32.powi(10)).abs() < 0.001);
+        assert_eq!(super::glide_part(5000), super::glide_part(200)); // after a rest: one step, not all of the way
+        assert!(super::glide_part(5000) < 0.31);
     }
 
     #[test]

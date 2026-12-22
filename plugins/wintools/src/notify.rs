@@ -17,7 +17,7 @@ use windows_sys::Win32::{
     System::Time::{FileTimeToSystemTime, SystemTimeToFileTime},
     UI::Shell::ShellExecuteW,
 };
-use winrust_common::{style::pal, t};
+use winrust_common::{pace, style::pal, t};
 
 fn history() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"WinRust\notifications.tsv"))
@@ -202,6 +202,8 @@ fn leave(h: HWND) {
     });
     if started {
         set_layered(h, true, 255);
+        unsafe { KillTimer(h, 1) };
+        pace::start(h, 1);
     }
 }
 
@@ -226,6 +228,8 @@ fn tick(h: HWND) {
                     }
                 });
                 unsafe { InvalidateRect(h, null(), 0) };
+                pace::stop(h, 1);
+                unsafe { SetTimer(h, 1, 15, None) }; // the bar of the time left moves about a px each time
             }
         }
         Phase::Shown => {
@@ -345,7 +349,7 @@ fn toast(title: &str, body: &str, open: Option<String>) {
         SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA);
         SetWindowPos(h, HWND_TOPMOST, x + px(56), y, px(WIDTH), geo.height, SWP_NOACTIVATE);
         ShowWindow(h, SW_SHOWNOACTIVATE);
-        SetTimer(h, 1, 15, None);
+        pace::start(h, 1);
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
             DispatchMessageW(&m);
@@ -402,6 +406,7 @@ thread_local! {
     static ENTRIES: RefCell<Vec<Entry>> = const { RefCell::new(Vec::new()) };
     static HOT: Cell<u8> = const { Cell::new(0) }; // 1 the switch, 2 clear
     static KNOB: Cell<f32> = const { Cell::new(0.0) }; // 0 off .. 1 on, moving towards quiet()
+    static KNOB_AT: Cell<Instant> = Cell::new(Instant::now()); // its last step
 }
 
 /// (switch with its label, the switch itself, clear button).
@@ -502,12 +507,13 @@ fn toggle_quiet(h: HWND) {
             let _ = std::fs::write(p, b"");
         }
     }
-    unsafe { SetTimer(h, 3, 15, None) };
+    KNOB_AT.set(Instant::now());
+    pace::start(h, 3);
 }
 
 fn knob_step(h: HWND) {
     let target = if quiet() { 1.0 } else { 0.0 };
-    let step = if anim::enabled() { 15.0 / 160.0 } else { 1.0 };
+    let step = if anim::enabled() { KNOB_AT.replace(Instant::now()).elapsed().as_secs_f32() / 0.16 } else { 1.0 };
     let k = KNOB.get();
     let k = if target > k { (k + step).min(target) } else { (k - step).max(target) };
     KNOB.set(k);
@@ -515,7 +521,7 @@ fn knob_step(h: HWND) {
     unsafe {
         InvalidateRect(h, &area, 0);
         if k == target {
-            KillTimer(h, 3);
+            pace::stop(h, 3);
         }
     }
 }

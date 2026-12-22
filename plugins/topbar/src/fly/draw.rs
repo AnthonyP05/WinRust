@@ -83,6 +83,17 @@ pub(super) unsafe fn fill_outline_alpha(dc: HDC, rc: RECT, fill_argb: u32, strok
     GdipDeleteGraphics(g);
 }
 
+thread_local!(static LATER: Cell<u32> = const { Cell::new(0) }); // nothing glides, but the picture is another one in so many ms; 0 = it is not
+
+/// Which picture of a blinking or stepping thing is due, a new one every `ms`; asks for a paint then, and for none before
+/// (`BUSY` would paint the same picture at the display's rate).
+unsafe fn every(ms: u64) -> u64 {
+    let now = now_ms();
+    let left = (ms - now % ms) as u32;
+    LATER.set(if LATER.get() == 0 { left } else { LATER.get().min(left) });
+    now / ms
+}
+
 pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     let _t = crate::liquid::Span::new("panel-frame");
     let mut ps: PAINTSTRUCT = zeroed();
@@ -155,9 +166,12 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     DeleteObject(bmp);
     DeleteDC(dc);
     if BUSY.get() {
-        SetTimer(hw, 2, 16, None); // next animation frame
+        winrust_common::pace::start(hw, 2); // next animation frame
     } else {
-        KillTimer(hw, 2);
+        winrust_common::pace::stop(hw, 2);
+        if LATER.get() != 0 {
+            SetTimer(hw, 2, LATER.get(), None);
+        }
     }
     EndPaint(hw, &ps);
 }

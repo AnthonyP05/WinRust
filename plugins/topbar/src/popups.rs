@@ -151,7 +151,7 @@ pub(super) unsafe fn fly_toggle() {
     SetWindowPos(w, HWND_TOPMOST, x, y + slide, fw, fh, SWP_SHOWWINDOW);
     InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0); // the bar's chevron turns with it
     if animate {
-        SetTimer(w, 1, 15, None);
+        winrust_common::pace::start(w, 1);
     }
     SetForegroundWindow(w); // Escape dismisses the panel while it has focus
 }
@@ -159,7 +159,7 @@ pub(super) unsafe fn fly_toggle() {
 pub(super) unsafe fn hide_tray_flyout(window: HWND) {
     TRAY_MENU_OWNER.set(0);
     TRAY_MENU_UNTIL.set(0);
-    KillTimer(window, 1);
+    winrust_common::pace::stop(window, 1);
     ShowWindow(window, SW_HIDE);
     let bar = BAR.load(Relaxed) as HWND;
     if !bar.is_null() {
@@ -350,7 +350,7 @@ pub(super) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
             SetWindowPos(hwnd, null_mut(), x, y + tf_slide(e), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             InvalidateRect(hwnd, null(), 0);
             if e >= 1.0 {
-                KillTimer(hwnd, 1);
+                winrust_common::pace::stop(hwnd, 1);
             }
             0
         }

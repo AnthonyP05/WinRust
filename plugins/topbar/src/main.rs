@@ -535,6 +535,7 @@ fn tray_key(h: i32) -> Option<String> {
 }
 // where each button was last drawn (x), so one that changed slot glides there instead of jumping (Windows-style reorder)
 thread_local! { static SLIDE: RefCell<Vec<(DragButton, f32)>> = const { RefCell::new(Vec::new()) }; }
+thread_local! { static GLIDE: Cell<(u64, f32)> = const { Cell::new((0, 0.0)) }; } // the bar's last picture (ms), and the part of its way a gliding button goes in this one
 
 // ---------- animation ----------
 

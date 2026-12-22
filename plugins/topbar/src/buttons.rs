@@ -374,7 +374,7 @@ pub(super) fn slide_x(key: &Option<DragButton>, target: i32) -> i32 {
             None => { v.push((key.clone(), target as f32)); v.last_mut().unwrap() }
         };
         let d = target as f32 - at.1;
-        at.1 = if d.abs() < 1.0 { target as f32 } else { at.1 + d * 0.3 };
+        at.1 = if d.abs() < 1.0 { target as f32 } else { at.1 + d * GLIDE.get().1 };
         if at.1 != target as f32 { BUSY.set(true); }
         at.1.round() as i32
     })

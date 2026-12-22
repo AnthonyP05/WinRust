@@ -846,13 +846,14 @@ fn wait_menu_event(done_ev: windows_sys::Win32::Foundation::HANDLE, ready: &std:
             }
             (timeout_ms - elapsed).min(50) as u32
         };
-        let r = unsafe { MsgWaitForMultipleObjects(1, &done_ev, 0, wait_ms, QS_PAINT | QS_TIMER | QS_SENDMESSAGE | QS_KEY) };
+        let r = unsafe { MsgWaitForMultipleObjects(1, &done_ev, 0, wait_ms, QS_PAINT | QS_TIMER | QS_POSTMESSAGE | QS_SENDMESSAGE | QS_KEY) };
         if r == 0 { return true; } // WAIT_OBJECT_0: worker finished
         unsafe {
             let mut msg: MSG = std::mem::zeroed();
             // Keep the main window painting and responsive to DWM/SendMessage while QueryContextMenu runs off-thread.
             while PeekMessageW(&mut msg, std::ptr::null_mut(), WM_PAINT, WM_PAINT, PM_REMOVE) != 0 { DispatchMessageW(&msg); }
             while PeekMessageW(&mut msg, std::ptr::null_mut(), WM_TIMER, WM_TIMER, PM_REMOVE) != 0 { DispatchMessageW(&msg); }
+            winrust_common::pace::pump();
             while PeekMessageW(&mut msg, std::ptr::null_mut(), WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE) != 0 {
                 if msg.wParam == 0x1B && !ready.load(Relaxed) {
                     cancelled.store(true, Relaxed);

@@ -16,7 +16,7 @@ use windows_sys::Win32::{Graphics::Gdi::*, UI::Input::KeyboardAndMouse::{TME_LEA
 const PROP_KEY: i32 = 7100; // hover / press easing key of the Properties button
 const GRIP_KEY: i32 = 7200; // hover easing key of the left-edge drag grip (its own window's hover map)
 const WM_MOUSELEAVE: u32 = 0x02A3; // not exported under the enabled features
-const TIMER_DRAG: usize = 1; // coalesces pointer moves into 8 ms layout steps while the grip is dragged
+const TIMER_DRAG: usize = 1; // coalesces pointer moves into one layout per picture of the display while the grip is dragged
 const WM_PREVIEW: u32 = WM_APP + 42; // preview worker -> the pane: a picture or icon preview is waiting in PREVIEW_DONE
 
 const W_DIP: i32 = 300; // default pane width
@@ -883,8 +883,7 @@ unsafe fn dragged_width(h: HWND, start_w: i32, start_x: i32, cur_x: i32) -> i32 
 
 /// Ends a drag: stops the clock, lays the pane out at the final width under the pointer and saves it.
 unsafe fn finish_drag(h: HWND, start_x: i32, start_w: i32) {
-    KillTimer(h, TIMER_DRAG);
-    ui::timer_precise(false);
+    winrust_common::pace::stop(h, TIMER_DRAG);
     let mut pt: POINT = std::mem::zeroed();
     GetCursorPos(&mut pt);
     let dip = dragged_width(h, start_w, start_x, pt.x);
@@ -939,7 +938,7 @@ pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 let mut pt: POINT = std::mem::zeroed();
                 GetCursorPos(&mut pt);
                 let dip = dragged_width(h, start_w, start_x, pt.x);
-                // only remember the width: the 8 ms timer lays out and repaints the list and the pane together, so a flood of
+                // only remember the width: the timer (one tick per picture) lays out and repaints the list and the pane together, so a flood of
                 // pointer messages cannot starve the paint of the pane on the right
                 if W_CUR.get() != dip { PENDING.set(Some(dip)); }
                 return 0;
@@ -995,8 +994,7 @@ pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 GetCursorPos(&mut pt);
                 DRAG.set(Some((pt.x, cr.right)));
                 PENDING.set(None);
-                ui::timer_precise(true);
-                SetTimer(h, TIMER_DRAG, 8, None);
+                winrust_common::pace::start(h, TIMER_DRAG);
                 SetCapture(h);
                 SetCursor(LoadCursorW(ptr::null_mut(), IDC_SIZEWE));
                 InvalidateRect(h, ptr::null(), 0);
@@ -1070,8 +1068,7 @@ pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
         WM_COPY => { copy_selection(h); 0 }
         WM_DESTROY => {
             if DRAG.take().is_some() {
-                KillTimer(h, TIMER_DRAG);
-                ui::timer_precise(false);
+                winrust_common::pace::stop(h, TIMER_DRAG);
             }
             SEL_DRAG.set(false);
             TEXT_HOT.set(false);

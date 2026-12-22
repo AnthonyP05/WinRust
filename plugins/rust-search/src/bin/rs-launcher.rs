@@ -235,7 +235,7 @@ fn target_height(s: &St) -> f32 {
 
 unsafe fn start_anim(h: HWND) {
     if winrust_common::motion::enabled() {
-        SetTimer(h, T_ANIM, 15, None);
+        winrust_common::pace::start(h, T_ANIM);
     } else {
         step(h); // no easing: the new target applies right now, in this call
     }
@@ -351,10 +351,10 @@ unsafe fn step(h: HWND) {
     InvalidateRect(h, null(), 0);
     if gone {
         ShowWindow(h, SW_HIDE);
-        KillTimer(h, T_ANIM);
+        winrust_common::pace::stop(h, T_ANIM);
         KillTimer(h, T_CARET);
     } else if !moving {
-        KillTimer(h, T_ANIM);
+        winrust_common::pace::stop(h, T_ANIM);
     }
 }
 

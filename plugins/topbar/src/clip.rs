@@ -37,7 +37,6 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 
 const STROKE_COLOR: u32 = rgb(255, 69, 58);
 const ANIM_TIMER: usize = 1;
-const ANIM_TICK_MS: u32 = 8;
 const TOP_ANIM_MS: f32 = 160.0;
 const SEL_ANIM_MS: f32 = 140.0;
 const MODE_ANIM_MS: f32 = 180.0;
@@ -298,7 +297,7 @@ pub(crate) unsafe fn run(video: bool) {
     let hw = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, cls.as_ptr(), null(), WS_POPUP | WS_VISIBLE, vx, vy, w, h, null_mut(), null_mut(), hi, null());
     if !hw.is_null() {
         super::force_fg(hw);
-        SetTimer(hw, ANIM_TIMER, ANIM_TICK_MS, None);
+        winrust_common::pace::start(hw, ANIM_TIMER);
         let mut m: MSG = zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
             TranslateMessage(&m);
@@ -970,7 +969,7 @@ unsafe fn set_video(hw: HWND, video: bool) {
             s.sel_bar_at = Some(Instant::now());
         }
     });
-    SetTimer(hw, ANIM_TIMER, ANIM_TICK_MS, None);
+    winrust_common::pace::start(hw, ANIM_TIMER);
     InvalidateRect(hw, null(), 0);
 }
 
@@ -1015,7 +1014,7 @@ unsafe fn set_mode(hw: HWND, mode: Mode) {
         };
     });
     if start_anim {
-        SetTimer(hw, ANIM_TIMER, ANIM_TICK_MS, None);
+        winrust_common::pace::start(hw, ANIM_TIMER);
     }
     InvalidateRect(hw, null(), 0);
 }
@@ -1034,7 +1033,7 @@ unsafe fn handle_sel_action(hw: HWND, act: SelAction) {
                 }
             });
             SetCapture(hw);
-            SetTimer(hw, ANIM_TIMER, ANIM_TICK_MS, None);
+            winrust_common::pace::start(hw, ANIM_TIMER);
             InvalidateRect(hw, null(), 0);
         }
         SelAction::Undo => {
@@ -1142,7 +1141,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 top_done && sel_done && mode_done && video_done && tool_done && top_press_done && sel_press_done
             });
             if done {
-                KillTimer(hw, ANIM_TIMER);
+                winrust_common::pace::stop(hw, ANIM_TIMER);
             }
             for r in dirty.into_iter().flatten() {
                 InvalidateRect(hw, &r, 0);
@@ -1177,7 +1176,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                                 }
                             });
                             SetCapture(hw);
-                            SetTimer(hw, ANIM_TIMER, ANIM_TICK_MS, None);
+                            winrust_common::pace::start(hw, ANIM_TIMER);
                             set_mode(hw, m);
                         }
                         TopAction::Close => {
@@ -1248,7 +1247,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 SetCapture(hw);
             }
             if start_anim {
-                SetTimer(hw, ANIM_TIMER, ANIM_TICK_MS, None);
+                winrust_common::pace::start(hw, ANIM_TIMER);
             }
             InvalidateRect(hw, null(), 0);
             0
@@ -1366,7 +1365,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 }
             });
             if start_anim {
-                SetTimer(hw, ANIM_TIMER, ANIM_TICK_MS, None);
+                winrust_common::pace::start(hw, ANIM_TIMER);
             }
             if changed {
                 InvalidateRect(hw, null(), 0);
@@ -1401,7 +1400,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             0
         }
         WM_DESTROY => {
-            KillTimer(hw, ANIM_TIMER);
+            winrust_common::pace::stop(hw, ANIM_TIMER);
             PostQuitMessage(0);
             0
         }

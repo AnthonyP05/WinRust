@@ -4,7 +4,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
 use std::{cell::{Cell, RefCell}, collections::HashMap, path::Path};
-use windows_sys::Win32::{Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*}, System::{LibraryLoader::{GetProcAddress, LoadLibraryW}, SystemInformation::GetTickCount64}, UI::Input::KeyboardAndMouse::{GetFocus, TRACKMOUSEEVENT, TME_LEAVE, TrackMouseEvent}};
+use windows_sys::Win32::{Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*}, System::LibraryLoader::{GetProcAddress, LoadLibraryW}, UI::Input::KeyboardAndMouse::{GetFocus, TRACKMOUSEEVENT, TME_LEAVE, TrackMouseEvent}};
 
 // The colours come from the WinRust style the topbar gear picks (normal, terminal, dock, tiling): the same palette as the bar.
 pub use winrust_common::style::{pal, ui_face};
@@ -134,7 +134,7 @@ pub(super) fn list_margin() -> i32 { sc(LIST_MARGIN) }
 /// The window's DPI scale factor (1.0 at 96 DPI).
 pub(crate) fn scale() -> f32 { SCALE.get() }
 
-fn now() -> u64 { unsafe { GetTickCount64() } }
+fn now() -> u64 { winrust_common::pace::now_ms() }
 
 fn ease(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
 
@@ -180,7 +180,7 @@ fn press_t(key: i32) -> f32 {
 /// Starts a paint pass of another child window that shares the hover / press easing (details pane).
 pub(crate) fn frame_begin() { BUSY.set(false); }
 /// Ends such a pass: another frame while something still eases.
-pub(crate) fn frame_end(h: HWND) { unsafe { if BUSY.get() { SetTimer(h, 4, 16, None); } else { KillTimer(h, 4); } } }
+pub(crate) fn frame_end(h: HWND) { if BUSY.get() { winrust_common::pace::start(h, 4); } else { winrust_common::pace::stop(h, 4); } }
 /// Flashes `key` like a toolbar button click (the press easing).
 pub(crate) fn press(key: i32) { PRESS.set((key, now())); }
 /// Eased hover (0..1) of an element of another child window sharing this easing.
@@ -2072,7 +2072,7 @@ unsafe fn paint_chrome(hwnd: HWND) {
     SelectObject(dc, old);
     DeleteObject(bmp);
     DeleteDC(dc);
-    if BUSY.get() { SetTimer(hwnd, 4, 16, None); } else { KillTimer(hwnd, 4); }
+    if BUSY.get() { winrust_common::pace::start(hwnd, 4); } else { winrust_common::pace::stop(hwnd, 4); }
     EndPaint(hwnd, &ps);
 }
 
@@ -2560,17 +2560,6 @@ thread_local! {
     static NAV_LAST_DW: Cell<i32> = const { Cell::new(-1) };
     static NAV_DRAG: Cell<Option<(i32, i32)>> = const { Cell::new(None) }; // (screen x at drag start, nav width px at drag start)
     static NAV_GRIP_HOT: Cell<bool> = const { Cell::new(false) };
-}
-
-#[link(name = "winmm")]
-unsafe extern "system" {
-    fn timeBeginPeriod(uPeriod: u32) -> u32;
-    fn timeEndPeriod(uPeriod: u32) -> u32;
-}
-
-/// Raises the timer resolution while a drag runs, so its 8 ms layout timer ticks smoothly; pair every call with `false`.
-pub(super) unsafe fn timer_precise(on: bool) {
-    if on { timeBeginPeriod(1); } else { timeEndPeriod(1); }
 }
 
 fn nav_w_cur() -> i32 {
@@ -3103,15 +3092,14 @@ unsafe fn paint_nav(hwnd: HWND) {
     SelectObject(dc, old);
     DeleteObject(bmp);
     DeleteDC(dc);
-    if BUSY.get() { SetTimer(hwnd, 4, 16, None); } else { KillTimer(hwnd, 4); }
+    if BUSY.get() { winrust_common::pace::start(hwnd, 4); } else { winrust_common::pace::stop(hwnd, 4); }
     EndPaint(hwnd, &ps);
 }
 
 unsafe fn stop_nav_anim(h: HWND) {
     NAV_ANIM_T.set(0);
     if NAV_ANIM_ON.replace(false) {
-        KillTimer(h, 5);
-        timeEndPeriod(1);
+        winrust_common::pace::stop(h, 5);
     }
 }
 
@@ -3164,9 +3152,8 @@ pub unsafe extern "system" fn nav_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
                 let new_w = ((start_w + (pt.x - start_x)) as f32 / SCALE.get().max(0.01)).round() as i32;
                 let clamped = clamp_nav_w(new_w, pr.right, SCALE.get());
                 if NAV_W_CUR.replace(clamped) != clamped && !NAV_ANIM_ON.replace(true) {
-                    timeBeginPeriod(1);
                     NAV_ANIM_T.set(now());
-                    SetTimer(h, 5, 8, None);
+                    winrust_common::pace::start(h, 5);
                     step_nav_anim(h);
                 }
                 return 0;
