@@ -11,6 +11,8 @@ rhai = { version = "1.27.0", default-features = false, features = ["std", "sync"
 ed25519-dalek = "2.1.1"
 sha2 = "0.10.8"
 
+[workspace] # a project of its own, wherever the repository lies (a git worktree inside another checkout, too)
+
 [build-dependencies]
 embed-resource = "3"
 
