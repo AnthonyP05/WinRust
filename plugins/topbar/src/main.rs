@@ -1120,6 +1120,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         ALT_UP => alt_done(wp == 1),
         TOAST => {
             let fresh: Vec<notif::Note> = notif::FRESH.lock().unwrap().drain(..).collect();
+            if tip_suppressed() {
+                return 0; // nothing pops up over a game or a film
+            }
             if let Some(n) = fresh.last() {
                 island::note(&n.app, &n.text);
             }

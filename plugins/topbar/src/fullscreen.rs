@@ -92,14 +92,20 @@ pub(super) unsafe fn fullscreen_now(bar: HWND) -> bool {
     fullscreen_monitors(bar).iter().any(|&m| m == crate::barmon::rect())
 }
 
-fn quns_is_fullscreen(state: i32) -> bool {
-    matches!(state, 2..=4) // QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE
+/// `covered`: a window in full screen is there (`fullscreen_monitors`). Windows' own answer QUNS_BUSY is not enough for that:
+/// where the bar hides and reserves nothing, every maximized window is as big as the screen, and Windows says "busy" for it.
+fn quns_is_fullscreen(state: i32, covered: impl FnOnce() -> bool) -> bool {
+    match state {
+        2 => covered(), // QUNS_BUSY
+        3 | 4 => true,  // QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE
+        _ => false,
+    }
 }
 
-/// True when Windows reports a fullscreen game, video, or presentation via `SHQueryUserNotificationState`.
+/// True when a fullscreen game, video, or presentation is on, as `SHQueryUserNotificationState` reports it.
 pub(crate) unsafe fn quns_fullscreen() -> bool {
     let mut q = 0;
-    windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut q) >= 0 && quns_is_fullscreen(q)
+    windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut q) >= 0 && quns_is_fullscreen(q, || !fullscreen_monitors(BAR.load(Relaxed) as HWND).is_empty())
 }
 
 /// Does a fullscreen window keep its monitor while `fg` has the focus? Yes unless something else was brought up on that
@@ -441,12 +447,15 @@ mod quns_tests {
 
     #[test]
     fn matches_fullscreen_and_presentation_states() {
-        assert!(!quns_is_fullscreen(1)); // QUNS_NOT_PRESENT
-        assert!(quns_is_fullscreen(2));  // QUNS_BUSY
-        assert!(quns_is_fullscreen(3));  // QUNS_RUNNING_D3D_FULL_SCREEN
-        assert!(quns_is_fullscreen(4));  // QUNS_PRESENTATION_MODE
-        assert!(!quns_is_fullscreen(5)); // QUNS_ACCEPTS_NOTIFICATIONS
-        assert!(!quns_is_fullscreen(6)); // QUNS_QUIET_TIME
-        assert!(!quns_is_fullscreen(7)); // QUNS_APP
+        for covered in [false, true] {
+            let f = |state| quns_is_fullscreen(state, || covered);
+            assert!(!f(1)); // QUNS_NOT_PRESENT
+            assert_eq!(f(2), covered); // QUNS_BUSY: also said for a merely maximized window
+            assert!(f(3));  // QUNS_RUNNING_D3D_FULL_SCREEN
+            assert!(f(4));  // QUNS_PRESENTATION_MODE
+            assert!(!f(5)); // QUNS_ACCEPTS_NOTIFICATIONS
+            assert!(!f(6)); // QUNS_QUIET_TIME
+            assert!(!f(7)); // QUNS_APP
+        }
     }
 }

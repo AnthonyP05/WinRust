@@ -1016,7 +1016,7 @@ pub(crate) fn tip_resting_y(dock_up: bool, notch_top: Option<i32>, screen_h: i32
 }
 
 /// Fullscreen / presentation states where raising a desktop-band TOPMOST tooltip would knock an exclusive-fullscreen game out (#723).
-unsafe fn tip_suppressed() -> bool {
+pub(super) unsafe fn tip_suppressed() -> bool {
     if FULLSCREEN.load(Relaxed) {
         return true;
     }

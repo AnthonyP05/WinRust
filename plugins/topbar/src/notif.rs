@@ -119,7 +119,8 @@ pub fn poll() {
             let new = fresh(&mut SEEN.lock().unwrap(), &v);
             *LIST.lock().unwrap() = Some(v);
             let mut quns = 0;
-            let free = unsafe { windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut quns) } < 0 || quns == 5; // QUNS_ACCEPTS_NOTIFICATIONS
+            // QUNS_ACCEPTS_NOTIFICATIONS, or QUNS_BUSY: also said for a maximized window, so the bar looks for itself
+            let free = unsafe { windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut quns) } < 0 || matches!(quns, 5 | 2);
             if !new.is_empty() && free {
                 FRESH.lock().unwrap().extend(new.into_iter().take(ROWS));
                 unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(super::BAR.load(Relaxed) as _, super::TOAST, 0, 0) };
