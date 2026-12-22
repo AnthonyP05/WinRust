@@ -22,27 +22,38 @@ pub(super) enum Do {
 pub(super) struct Ctx {
     pub of: String, // the network, or the app's path: the lists reorder under an open menu
     pub at: (i32, i32), // its corner, px
-    pub w: i32, // logical px
     pub since: u64,
-    pub items: Vec<(&'static str, Do)>,
+    pub items: Vec<(MItem, Do)>,
     pub admin: Option<admin::Launcher>, // None: this one cannot be run as administrator
 }
 
 impl Ctx {
+    /// As wide as the bar's menus, with rows as high (logical px).
+    pub fn size(&self) -> (i32, i32) {
+        (menu_width(), 12 + menu_row_h() * self.items.len() as i32)
+    }
+
     /// Shown, but there is nothing to do for this app.
     pub fn off(&self, j: usize) -> bool {
-        self.items.get(j).is_none_or(|i| i.1 == Do::Admin && self.admin.is_none())
+        self.items.get(j).is_none_or(|i| i.0.off)
     }
 }
 
 /// Opens the menu of `of` at the pointer (px), all of it inside the panel.
-pub(super) unsafe fn open_ctx(hw: HWND, of: String, (x, y): (i32, i32), w: i32, items: Vec<(&'static str, Do)>, admin: Option<admin::Launcher>) {
+pub(super) unsafe fn open_ctx(hw: HWND, of: String, (x, y): (i32, i32), items: Vec<(MItem, Do)>, admin: Option<admin::Launcher>) {
     let mut p: RECT = zeroed();
     GetClientRect(hw, &mut p);
-    let h = sc(12 + CTX_ROW * items.len() as i32);
-    let at = (x.min(p.right - sc(w + 8)).max(sc(8)), y.min(p.bottom - h - sc(8)).max(sc(8)));
+    let mut c = Ctx { of, at: (0, 0), since: now_ms(), items, admin };
+    let (w, h) = c.size();
+    c.at = (x.min(p.right - sc(w + 8)).max(sc(8)), y.min(p.bottom - sc(h + 8)).max(sc(8)));
     OVER.set(None);
-    CTX.set(Some(Ctx { of, at, w, since: now_ms(), items, admin }));
+    CTX.set(Some(c));
+}
+
+/// The rows of the open menu, for a menu of the bar with the same ones.
+#[cfg(test)]
+pub(crate) fn ctx_copy() -> Vec<MItem> {
+    CTX.with_borrow(|c| c.iter().flat_map(|c| &c.items).map(|(it, _)| MItem { off: it.off, danger: it.danger, ..MItem::new(it.label.clone()) }).collect())
 }
 
 /// The next item down (or up) from the lit one that can be chosen, for the arrow keys.
@@ -65,22 +76,22 @@ pub(super) fn ctx_step(down: bool) -> Option<Act> {
 }
 
 /// The right-click menu's items for a network.
-pub(super) fn net_items(ssid: &str) -> Vec<(&'static str, Do)> {
+pub(super) fn net_items(ssid: &str) -> Vec<(MItem, Do)> {
     NETS.with_borrow(|n| {
         let Some(n) = n.iter().find(|n| n.ssid == ssid) else { return vec![] };
-        let mut v = vec![if n.connected { (t!("Отключиться", "Disconnect", ja: "切断", pt: "Desconectar", zh: "断开连接", es: "Desconectar", de: "Trennen", fr: "Déconnecter", tr: "Bağlantıyı kes", tw: "中斷連線"), Do::Disconnect) } else { (t!("Подключиться", "Connect", ja: "接続", pt: "Conectar", zh: "连接", es: "Conectar", de: "Verbinden", fr: "Connecter", tr: "Bağlan", tw: "連線"), Do::Connect) }];
+        let mut v = vec![if n.connected { (MItem::new(t!("Отключиться", "Disconnect", ja: "切断", pt: "Desconectar", zh: "断开连接", es: "Desconectar", de: "Trennen", fr: "Déconnecter", tr: "Bağlantıyı kes", tw: "中斷連線")), Do::Disconnect) } else { (MItem::new(t!("Подключиться", "Connect", ja: "接続", pt: "Conectar", zh: "连接", es: "Conectar", de: "Verbinden", fr: "Connecter", tr: "Bağlan", tw: "連線")), Do::Connect) }];
         if n.profile.is_some() {
-            v.push((t!("Забыть сеть", "Forget network", ja: "ネットワークを削除", pt: "Esquecer rede", zh: "忘记网络", es: "Olvidar red", de: "Netzwerk entfernen", fr: "Oublier le réseau", tr: "Ağı unut", tw: "忘記網路"), Do::Forget));
+            v.push((MItem::new(t!("Забыть сеть", "Forget network", ja: "ネットワークを削除", pt: "Esquecer rede", zh: "忘记网络", es: "Olvidar red", de: "Netzwerk entfernen", fr: "Oublier le réseau", tr: "Ağı unut", tw: "忘記網路")).danger(), Do::Forget));
         }
-        v.push((t!("Известные сети…", "Known networks…", ja: "既知のネットワーク…", pt: "Redes conhecidas…", zh: "已知网络…", es: "Redes conocidas…", de: "Bekannte Netzwerke …", fr: "Réseaux connus…", tr: "Bilinen ağlar…", tw: "已知網路…"), Do::Known));
+        v.push((MItem::new(t!("Известные сети…", "Known networks…", ja: "既知のネットワーク…", pt: "Redes conhecidas…", zh: "已知网络…", es: "Redes conocidas…", de: "Bekannte Netzwerke …", fr: "Réseaux connus…", tr: "Bilinen ağlar…", tw: "已知網路…")), Do::Known));
         v
     })
 }
 
 pub(super) fn ctx_rects() -> Vec<(RECT, Act)> {
     CTX.with_borrow(|c| c.as_ref().map_or(vec![], |c| {
-        let (x, y) = c.at;
-        (0..c.items.len() as i32).map(|j| (RECT { left: x + sc(6), top: y + sc(6 + CTX_ROW * j), right: x + sc(c.w - 6), bottom: y + sc(6 + CTX_ROW * (j + 1)) }, Act::Ctx(j as u8))).collect()
+        let ((x, y), (w, _), row) = (c.at, c.size(), menu_row_h());
+        (0..c.items.len() as i32).map(|j| (RECT { left: x + sc(6), top: y + sc(6 + row * j), right: x + sc(w - 6), bottom: y + sc(6 + row * (j + 1)) }, Act::Ctx(j as u8))).collect()
     }))
 }
 
@@ -400,13 +411,13 @@ unsafe fn app_menu_path_inner(hw: HWND, path: &str, app_idx: Option<usize>, x: i
     let admin = safe_admin_target(path).and_then(|(w, s)| admin::Launcher::for_app(w, &s));
     let pin_label = if start_pinned(path) { t!("Убрать из Пуска", "Remove from Start", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除", es: "Quitar de Inicio", de: "Aus Start entfernen", fr: "Retirer de Démarrer", tr: "Başlat'tan kaldır", tw: "從開始功能表移除") } else { t!("Добавить в Пуск", "Add to Start", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单", es: "Agregar a Inicio", de: "Zu Start hinzufügen", fr: "Ajouter à Démarrer", tr: "Başlat'a ekle", tw: "新增至開始功能表", ko: "시작 메뉴에 추가") };
     let mut items = vec![
-        (t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开", es: "Abrir", de: "Öffnen", fr: "Ouvrir", tr: "Aç", tw: "開啟", ko: "열기"), if app_idx.is_some() { Do::Open } else { Do::Launch }),
-        (admin_label(), Do::Admin),
-        (t!("Расположение файла", "Open file location", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在位置", es: "Abrir ubicación del archivo", de: "Dateispeicherort öffnen", fr: "Ouvrir l’emplacement du fichier", tr: "Dosya konumunu aç", tw: "開啟檔案位置"), Do::Reveal),
-        (pin_label, Do::Pin),
+        (MItem::new(t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开", es: "Abrir", de: "Öffnen", fr: "Ouvrir", tr: "Aç", tw: "開啟", ko: "열기")), if app_idx.is_some() { Do::Open } else { Do::Launch }),
+        (MItem { off: admin.is_none(), ..MItem::new(admin_label()) }, Do::Admin),
+        (MItem::new(t!("Расположение файла", "Open file location", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在位置", es: "Abrir ubicación del archivo", de: "Dateispeicherort öffnen", fr: "Ouvrir l’emplacement du fichier", tr: "Dosya konumunu aç", tw: "開啟檔案位置")), Do::Reveal),
+        (MItem::new(pin_label), Do::Pin),
     ];
     items.retain(|i| i.1 != Do::Reveal || !path.starts_with("shell:"));
-    open_ctx(hw, path.to_string(), (x, y), CTX_W_APP, items, admin);
+    open_ctx(hw, path.to_string(), (x, y), items, admin);
 }
 
 pub(super) fn output_title() -> &'static str {

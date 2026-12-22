@@ -220,8 +220,8 @@ unsafe fn picture(file: &str, bits: *const u32, w: i32, h: i32) {
     std::fs::write(file, out).unwrap();
 }
 
-/// What window `hw` shows after `ms` of its own messages, as a .bmp file.
-unsafe fn window_picture(hw: HWND, ms: u64, file: &str) {
+/// What window `hw` shows after `ms` of its own messages, as a .bmp file; its pixels and its width.
+unsafe fn window_picture(hw: HWND, ms: u64, file: &str) -> (Vec<u32>, i32) {
     let end = now_ms() + ms;
     let mut msg: MSG = zeroed();
     while now_ms() < end {
@@ -239,10 +239,12 @@ unsafe fn window_picture(hw: HWND, ms: u64, file: &str) {
     let old = SelectObject(dc, bmp);
     PrintWindow(hw, dc, 3); // the client area, as the desktop has it
     picture(file, bits, r.right, r.bottom);
+    let px = std::slice::from_raw_parts(bits, (r.right * r.bottom) as usize).to_vec();
     SelectObject(dc, old);
     DeleteObject(bmp);
     DeleteDC(dc);
     ReleaseDC(null_mut(), scr);
+    (px, r.right)
 }
 
 /// Quick settings, the Wi-Fi list, Start and the settings' page of the buttons, on the screen for a moment each, as .bmp
@@ -274,20 +276,63 @@ fn pictures_of_the_panels() {
             }
             window_picture(hw, 900, &format!("{to}\\{name}.bmp"));
             let _ = std::fs::rename(format!("{to}\\glass.bmp"), format!("{to}\\{name}.bmp")); // the glass is drawn there, not in the window
-            if k == fly::Kind::Start {
-                // the right-click menu of an app in the list, its second item lit
-                SendMessageW(hw, WM_RBUTTONUP, 0, ((if mac() { 310 } else { 144 }) << 16 | 100) as LPARAM);
-                for _ in 0..2 {
-                    SendMessageW(hw, WM_KEYDOWN, VK_DOWN as usize, 0);
-                }
-                window_picture(hw, 500, &format!("{to}\\{name}-menu.bmp"));
-                let _ = std::fs::rename(format!("{to}\\glass.bmp"), format!("{to}\\{name}-menu.bmp"));
-            }
             fly::close_now();
         }
         cost("the input language's name", rate(), 1.0, || drop(app_language()));
         for (i, scroll) in [0, 520, 1000].into_iter().enumerate() {
             window_picture(settings::look_at(3, scroll), 500, &format!("{to}\\settings-{i}.bmp"));
+        }
+    }
+}
+
+/// An app's right-click menu in Start and a menu of the bar with the same rows, the second one lit: the same picture, dot
+/// for dot (a gradient may round by one step), in every style but the glass (the bar's menu is glass there, one on the glass of Start is not). WINRUST_STYLE
+/// picks the style; the pictures go to the folder TOPBAR_PIC.
+#[test]
+#[ignore = "puts windows on the screen; by hand"]
+fn the_menu_of_start_looks_like_the_bars() {
+    unsafe {
+        let to = std::env::var("TOPBAR_PIC").unwrap();
+        stand_in();
+        winrust_common::style::load_private_fonts();
+        fly::init(GetModuleHandleW(null()));
+        fly::PREVIEW.store(true, Relaxed);
+        let glass = format!("{to}\\glass-{}.bmp", std::process::id());
+        let _ = liquid::PICTURE.set(glass.clone().into());
+        fly::load_apps();
+        let name = |what: &str| format!("{to}\\{}-{what}.bmp", style().name());
+        fly::toggle(fly::Kind::Start);
+        let hw = fly::current_hwnd().unwrap();
+        window_picture(hw, 300, &name("start"));
+        let (x, y) = (sc(100), sc(if mac() { 310 } else { 144 }));
+        SendMessageW(hw, WM_RBUTTONUP, 0, (y << 16 | x) as LPARAM);
+        for _ in 0..2 {
+            SendMessageW(hw, WM_KEYDOWN, VK_DOWN as usize, 0);
+        }
+        let rows = fly::menus::ctx_copy();
+        assert!(!rows.is_empty() && !rows[1].off);
+        let (start, sw) = window_picture(hw, 500, &name("start"));
+        let _ = std::fs::rename(&glass, name("start"));
+        fly::close_now();
+        fly::menu(sc(900), None, rows, |_| {});
+        let hw = fly::current_hwnd().unwrap();
+        window_picture(hw, 300, &name("bar"));
+        SendMessageW(hw, WM_MOUSEMOVE, 0, (sc(6 + fly::menu_row_h() * 3 / 2) << 16 | sc(60)) as LPARAM);
+        let (bar, bw) = window_picture(hw, 500, &name("bar"));
+        let _ = std::fs::rename(&glass, name("bar"));
+        fly::close_now();
+        if !mac() {
+            let h = bar.len() as i32 / bw;
+            // all but the rounded corners, where what is behind shows
+            let differ = (0..h).flat_map(|j| (0..bw).map(move |i| (i, j)))
+                .filter(|&(i, j)| (sc(8)..h - sc(8)).contains(&j) || (sc(8)..bw - sc(8)).contains(&i))
+                .filter(|&(i, j)| {
+                    let (a, b) = (bar[(j * bw + i) as usize], start[((y + j) * sw + x + i) as usize]);
+                    [0, 8, 16].iter().any(|k| (a >> k & 255).abs_diff(b >> k & 255) > 1)
+                })
+                .count();
+            println!("{}: {differ} of {} dots differ", style().name(), bar.len());
+            assert_eq!(differ, 0);
         }
     }
 }

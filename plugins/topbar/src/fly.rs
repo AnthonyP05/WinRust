@@ -444,10 +444,6 @@ const SL_PCT_W: i32 = 46; // room at the right end of a slider row for its perce
 const OUTPUT_H: i32 = 36;
 const MEDIA_H: i32 = 68; // the player card (and its gap) under the sliders
 
-const CTX_W: i32 = 196; // right-click menu width, logical px
-const CTX_W_APP: i32 = 260; // an app's: "Run as administrator" is long in some languages
-const CTX_ROW: i32 = 34;
-
 /// Start's foot shows the question that follows a power button instead of the buttons (the macOS style arms them instead).
 fn asks_power() -> bool {
     CONFIRM.get() >= 0 && !crate::mac()
@@ -696,11 +692,12 @@ pub struct MItem {
     pub sep: bool,
     pub close: bool, // a window's row: a × on hover (and a middle click) closes that window only (#401)
     pub head: bool,  // a section caption (a jump list's "Tasks"): small dim text, not clickable
+    pub off: bool,   // greyed: nothing to do here (only the panels' right-click menus have such rows)
 }
 
 impl MItem {
     pub fn new(label: impl Into<String>) -> Self {
-        MItem { icon: null_mut(), label: label.into(), hint: "".into(), on: false, danger: false, sep: false, close: false, head: false }
+        MItem { icon: null_mut(), label: label.into(), hint: "".into(), on: false, danger: false, sep: false, close: false, head: false, off: false }
     }
     pub fn head(label: impl Into<String>) -> Self {
         MItem { head: true, ..MItem::new(label) }
@@ -2075,7 +2072,7 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     let i = if let Some((_, Act::Net(i) | Act::NetOff(i))) = act_at(k, x, y) { i } else { NETS.with_borrow(|n| n.iter().position(|n| n.connected)).unwrap_or(0) };
                     if let Some(ssid) = NETS.with_borrow(|n| n.get(i).map(|n| n.ssid.clone())) {
                         let items = net_items(&ssid);
-                        open_ctx(hw, ssid, (x, y), CTX_W, items, None);
+                        open_ctx(hw, ssid, (x, y), items, None);
                     }
                 }
                 _ => {}
@@ -2600,8 +2597,8 @@ mod tests {
             assert!(!hwnd.is_null());
             FH.set(hwnd);
             FLY.set(Some(Kind::Start));
-            let items = vec![("Open", Do::Launch), ("Run as administrator", Do::Admin), ("Remove", Do::Pin)];
-            open_ctx(hwnd, "app".into(), (595, 395), CTX_W_APP, items, None);
+            let items = vec![(MItem::new("Open"), Do::Launch), (MItem { off: true, ..MItem::new("Run as administrator") }, Do::Admin), (MItem::new("Remove"), Do::Pin)];
+            open_ctx(hwnd, "app".into(), (595, 395), items, None);
             let rs = ctx_rects();
             assert_eq!(rs.len(), 3);
             assert!(rs.iter().all(|(r, _)| r.left > 0 && r.top > 0 && r.right < 600 && r.bottom < 400));

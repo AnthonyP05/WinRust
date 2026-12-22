@@ -88,6 +88,13 @@ unsafe fn every(ms: u64) -> u64 {
     now / ms
 }
 
+/// What every panel and menu stands on in the styles without glass: the edge, the background and the pattern of the style.
+unsafe fn ground(dc: HDC, rc: RECT) {
+    fill(dc, rc, if style().light() { mix(pal().bg, pal().dim, 0.3) } else { mix(pal().bg, pal().text, 0.12) }, sc(16));
+    fill(dc, inset(rc, 1), pal().bg, sc(16));
+    winrust_common::style::backdrop(dc, inset(rc, 1), sc(100) as f32 / 100.0);
+}
+
 pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     let _t = crate::liquid::Span::new("panel-frame");
     let mut ps: PAINTSTRUCT = zeroed();
@@ -115,11 +122,7 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     if style().glass() {
         crate::liquid::base(hw, bits, cr.right, cr.bottom, glass_radius(k), crate::liquid::Mat::Panel, false);
     } else {
-        fill(dc, cr, if style().light() { mix(pal().bg, pal().dim, 0.3) } else { mix(pal().bg, pal().text, 0.12) }, sc(16));
-        fill(dc, inset(cr, 1), pal().bg, sc(16));
-    }
-    if !style().glass() {
-        winrust_common::style::backdrop(dc, inset(cr, 1), sc(100) as f32 / 100.0); // the style's pattern; glass has its own surface
+        ground(dc, cr);
     }
     drop(_pb);
     let _pc = crate::liquid::Span::new("  p-content");
@@ -145,7 +148,7 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
         Kind::Start if crate::mac() => mac_start(dc, w, h, &hot, [f_txt, f_small, f_glyph, f_gs]),
         Kind::Start => paint_start(dc, k, w, h, f_txt, f_small, f_glyph, f_semi, f_title, f_label),
     }
-    paint_ctx(dc, f_txt);
+    paint_ctx(dc, [f_txt, f_small, f_gs]);
 
     drop(_pc);
     if style().glass() {

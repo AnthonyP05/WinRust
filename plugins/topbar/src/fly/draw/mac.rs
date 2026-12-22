@@ -391,40 +391,45 @@ pub(super) unsafe fn mac_menu_rows(dc: HDC, rs: &[(RECT, Act)], hot: &dyn Fn(Act
         let checks = items.iter().any(|it| it.on);
         for (rc, a) in rs.iter() {
             let Act::Menu(i) = *a else { continue };
-            let it = &items[i as usize];
-            let rc = RECT { left: rc.left, right: rc.right, top: rc.top + sc(1), bottom: rc.bottom - sc(1) };
-            if it.sep {
-                fill(dc, RECT { left: rc.left + sc(8), top: rc.top - sc(5), right: rc.right - sc(8), bottom: rc.top - sc(5) + sc(1).max(1) }, crate::mac::hair(), 0);
-            }
-            let lit = hot(*a) || hot(Act::MenuClose(i));
-            if lit {
-                fill(dc, rc, if it.danger { BAD } else { pal().accent }, sc(10));
-            }
-            let ink = |c: u32| if lit { rgb(255, 255, 255) } else { c };
-            let mut lx = rc.left + if checks { sc(26) } else { sc(12) };
-            if it.on {
-                SelectObject(dc, f_gs);
-                text(dc, "\u{E73E}", RECT { left: rc.left + sc(6), right: rc.left + sc(24), ..rc }, ink(pal().text), DT_CENTER);
-            }
-            if !it.icon.is_null() {
-                crate::mac::draw_icon(dc, it.icon, lx as f32, ((rc.top + rc.bottom) / 2 - sc(8)) as f32, sc(16) as f32, 0.0);
-                lx += sc(24);
-            }
-            let mut rx = rc.right - sc(12);
-            if let Some(&(xr, xa)) = rs.iter().find(|(_, b)| *b == Act::MenuClose(i)) {
-                if lit {
-                    SelectObject(dc, f_gs);
-                    text(dc, "\u{E711}", xr, if hot(xa) { rgb(255, 255, 255) } else { mix(rgb(255, 255, 255), pal().accent, 0.35) }, DT_CENTER);
-                }
-                rx = xr.left - sc(6);
-            }
-            SelectObject(dc, f_small);
-            if !it.hint.is_empty() {
-                text(dc, &it.hint, RECT { left: lx, right: rx, ..rc }, if lit { mix(rgb(255, 255, 255), pal().accent, 0.25) } else { pal().dim }, DT_RIGHT);
-            }
-            SelectObject(dc, f_txt);
-            let col = if it.danger { BAD } else { pal().text };
-            text(dc, &it.label, RECT { left: lx, right: rx - match it.hint.chars().count() { 0 => 0, 1..=2 => sc(20), _ => sc(96) }, ..rc }, ink(col), DT_LEFT);
+            let close = rs.iter().find(|(_, b)| *b == Act::MenuClose(i)).map(|&(xr, xa)| (xr, hot(xa)));
+            mac_menu_row(dc, *rc, &items[i as usize], hot(*a) || hot(Act::MenuClose(i)), checks, close, [f_txt, f_small, f_gs]);
         }
     });
+}
+
+/// One row of a menu. `checks`: some row of it is the current choice, so all leave room for the check mark; `close`: where
+/// its × is, and whether the pointer is on it.
+pub(super) unsafe fn mac_menu_row(dc: HDC, rc: RECT, it: &MItem, lit: bool, checks: bool, close: Option<(RECT, bool)>, [f_txt, f_small, f_gs]: [HFONT; 3]) {
+    let rc = RECT { left: rc.left, right: rc.right, top: rc.top + sc(1), bottom: rc.bottom - sc(1) };
+    if it.sep {
+        fill(dc, RECT { left: rc.left + sc(8), top: rc.top - sc(5), right: rc.right - sc(8), bottom: rc.top - sc(5) + sc(1).max(1) }, crate::mac::hair(), 0);
+    }
+    if lit {
+        fill(dc, rc, if it.danger { BAD } else { pal().accent }, sc(10));
+    }
+    let ink = |c: u32| if lit { rgb(255, 255, 255) } else { c };
+    let mut lx = rc.left + if checks { sc(26) } else { sc(12) };
+    if it.on {
+        SelectObject(dc, f_gs);
+        text(dc, "\u{E73E}", RECT { left: rc.left + sc(6), right: rc.left + sc(24), ..rc }, ink(pal().text), DT_CENTER);
+    }
+    if !it.icon.is_null() {
+        crate::mac::draw_icon(dc, it.icon, lx as f32, ((rc.top + rc.bottom) / 2 - sc(8)) as f32, sc(16) as f32, 0.0);
+        lx += sc(24);
+    }
+    let mut rx = rc.right - sc(12);
+    if let Some((xr, on)) = close {
+        if lit {
+            SelectObject(dc, f_gs);
+            text(dc, "\u{E711}", xr, if on { rgb(255, 255, 255) } else { mix(rgb(255, 255, 255), pal().accent, 0.35) }, DT_CENTER);
+        }
+        rx = xr.left - sc(6);
+    }
+    SelectObject(dc, f_small);
+    if !it.hint.is_empty() {
+        text(dc, &it.hint, RECT { left: lx, right: rx, ..rc }, if lit { mix(rgb(255, 255, 255), pal().accent, 0.25) } else { pal().dim }, DT_RIGHT);
+    }
+    SelectObject(dc, f_txt);
+    let col = if it.off { mix(pal().dim, pal().bg, 0.4) } else if it.danger { BAD } else { pal().text };
+    text(dc, &it.label, RECT { left: lx, right: rx - match it.hint.chars().count() { 0 => 0, 1..=2 => sc(20), _ => sc(96) }, ..rc }, ink(col), DT_LEFT);
 }
