@@ -274,6 +274,15 @@ fn pictures_of_the_panels() {
             }
             window_picture(hw, 900, &format!("{to}\\{name}.bmp"));
             let _ = std::fs::rename(format!("{to}\\glass.bmp"), format!("{to}\\{name}.bmp")); // the glass is drawn there, not in the window
+            if k == fly::Kind::Start {
+                // the right-click menu of an app in the list, its second item lit
+                SendMessageW(hw, WM_RBUTTONUP, 0, ((if mac() { 310 } else { 144 }) << 16 | 100) as LPARAM);
+                for _ in 0..2 {
+                    SendMessageW(hw, WM_KEYDOWN, VK_DOWN as usize, 0);
+                }
+                window_picture(hw, 500, &format!("{to}\\{name}-menu.bmp"));
+                let _ = std::fs::rename(format!("{to}\\glass.bmp"), format!("{to}\\{name}-menu.bmp"));
+            }
             fly::close_now();
         }
         cost("the input language's name", rate(), 1.0, || drop(app_language()));

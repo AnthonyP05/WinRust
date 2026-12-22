@@ -63,7 +63,7 @@ enum Act {
     BtOff(usize),
     Net(usize),
     NetOff(usize), // Disconnect of network i (shown on the connected row's hover)
-    Ctx(u8), // an item of the Wi-Fi panel's right-click menu
+    Ctx(u8), // an item of the panel's right-click menu
     Settings(&'static str),
     Lang, // quick settings' foot: the input language and its list
     Menu(u8),
@@ -160,7 +160,7 @@ thread_local! {
     static PASS: RefCell<Option<(usize, String)>> = const { RefCell::new(None) };
     static NOTE: RefCell<String> = const { RefCell::new(String::new()) };
     static CONNECTING: RefCell<Option<(String, u64)>> = const { RefCell::new(None) }; // the network being joined and since when: its row animates
-    static CTX: RefCell<Option<(String, i32, i32, u64)>> = const { RefCell::new(None) }; // Wi-Fi right-click menu: network (by name: the list reorders), x, y (px), opened at
+    static CTX: RefCell<Option<Ctx>> = const { RefCell::new(None) }; // the open panel's right-click menu
     static QUERY: RefCell<String> = const { RefCell::new(String::new()) };
     static QUERY_GEN: Cell<u64> = const { Cell::new(0) };
     static PINNED_GEN: Cell<u64> = const { Cell::new(0) };
@@ -445,6 +445,7 @@ const OUTPUT_H: i32 = 36;
 const MEDIA_H: i32 = 68; // the player card (and its gap) under the sliders
 
 const CTX_W: i32 = 196; // right-click menu width, logical px
+const CTX_W_APP: i32 = 260; // an app's: "Run as administrator" is long in some languages
 const CTX_ROW: i32 = 34;
 
 /// Start's foot shows the question that follows a power button instead of the buttons (the macOS style arms them instead).
@@ -663,6 +664,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                     }
                 }
             }
+            v.extend(ctx_rects()); // last: on top of everything
             v
         }
     }
@@ -762,6 +764,7 @@ pub fn close() {
         close_pin_group(h, true);
         cancel_pin_drag(true);
     }
+    CTX.set(None);
     match FLY.replace(None) {
         Some(Kind::Start) => start_changed(),
         Some(Kind::Menu) => { MPICK.take(); } // release a pin's shell context menu even on dismissal
@@ -1677,24 +1680,35 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             networks_changed();
         }
         Act::Ctx(j) => {
-            let Some((ssid, ..)) = CTX.take() else { return };
-            match ctx_items(&ssid).get(j as usize).map(|i| i.1) {
-                Some(0) => {
-                    if let Some(i) = NETS.with_borrow(|n| n.iter().position(|n| n.ssid == ssid)) {
-                        run_act(Act::Net(i), rect, x);
-                    }
-                }
-                Some(1) => {
-                    if let Some(i) = NETS.with_borrow(|n| n.iter().position(|n| n.ssid == ssid)) {
-                        run_act(Act::NetOff(i), rect, x);
-                    }
-                }
-                Some(2) => forget(&ssid),
-                Some(3) => {
+            if CTX.with_borrow(|c| c.as_ref().is_none_or(|c| c.off(j as usize))) {
+                return;
+            }
+            let Some(Ctx { of, items, admin, .. }) = CTX.take() else { return };
+            let net = || NETS.with_borrow(|n| n.iter().position(|n| n.ssid == of));
+            match items[j as usize].1 {
+                Do::Connect => if let Some(i) = net() { run_act(Act::Net(i), rect, x) },
+                Do::Disconnect => if let Some(i) = net() { run_act(Act::NetOff(i), rect, x) },
+                Do::Forget => forget(&of),
+                Do::Known => {
                     open(&wide("ms-settings:network-wifisettings"));
                     close();
                 }
-                _ => {}
+                what @ (Do::Open | Do::Launch) => {
+                    // by path: the app list may have been reloaded while the menu was open, so the old index can be another app
+                    let at = (what == Do::Open).then(|| lock_apps().iter().position(|a| a.path_str.eq_ignore_ascii_case(&of))).flatten();
+                    if let Some(ai) = at {
+                        run_act(Act::Fav(ai), rect, x); // opens it and closes Start
+                    } else {
+                        launch_path(&of);
+                        close();
+                    }
+                }
+                Do::Admin => if let Some(admin) = admin { admin.launch() },
+                Do::Reveal => {
+                    winrust_common::reveal(&of);
+                    close();
+                }
+                Do::Pin => start_toggle(&of), // stays open, the list just changed
             }
         }
         Act::App(i) => {
@@ -1981,7 +1995,8 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     InvalidateRect(hw, null(), 0);
                 }
             } else if !PIN_DRAG.get().is_some_and(|d| d.active) && now_ms().saturating_sub(T0.get()) >= 220 {
-                let o = act_at(k, x, y).map(|a| a.1);
+                // under an open menu nothing else lights up
+                let o = act_at(k, x, y).map(|a| a.1).filter(|a| matches!(a, Act::Ctx(_)) || CTX.with_borrow(|c| c.is_none()));
                 if OVER.replace(o) != o {
                     InvalidateRect(hw, null(), 0);
                 }
@@ -2012,7 +2027,12 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
         }
         WM_RBUTTONUP => {
-            match (k, act_at(k, x, y)) {
+            let hit = act_at(k, x, y);
+            if matches!(hit, Some((_, Act::Ctx(_)))) {
+                return 0;
+            }
+            CTX.set(None); // a click beside the open menu closes it, or opens the one of what is there
+            match (k, hit) {
                 (Kind::Start, Some((_, Act::App(i)))) => app_menu(hw, i, x, y),
                 (Kind::Start, Some((_, Act::Fav(ai)))) => app_menu_of(hw, ai, x, y), // a tile has the menu of its app
                 (Kind::Start, Some((_, Act::PinItem(idx)))) => {
@@ -2054,10 +2074,8 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 (Kind::Wifi, Some((_, Act::Net(_) | Act::NetOff(_)))) if PASS.with_borrow(|p| p.is_none()) => {
                     let i = if let Some((_, Act::Net(i) | Act::NetOff(i))) = act_at(k, x, y) { i } else { NETS.with_borrow(|n| n.iter().position(|n| n.connected)).unwrap_or(0) };
                     if let Some(ssid) = NETS.with_borrow(|n| n.get(i).map(|n| n.ssid.clone())) {
-                        // keep the menu inside the panel
-                        let (pw, ph) = (sc(size(k).0), sc(size(k).1));
-                        let mh = sc(12 + CTX_ROW * ctx_items(&ssid).len() as i32);
-                        CTX.set(Some((ssid, x.min(pw - sc(CTX_W) - sc(8)).max(sc(8)), y.min(ph - mh - sc(8)).max(sc(8)), now_ms())));
+                        let items = net_items(&ssid);
+                        open_ctx(hw, ssid, (x, y), CTX_W, items, None);
                     }
                 }
                 _ => {}
@@ -2112,6 +2130,9 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         WM_MOUSEWHEEL => {
             if k == Kind::Start {
+                if CTX.take().is_some() {
+                    InvalidateRect(hw, null(), 0); // what it belongs to scrolls away
+                }
                 let up = (wp >> 16) as i16 > 0;
                 if crate::mac() {
                     let st = if grid() { GRID_COLS } else { 2 };
@@ -2174,10 +2195,10 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_KEYDOWN if wp as u16 == VK_ESCAPE => {
             if k == Kind::Cal && REM_TEXT.with_borrow(|t| !t.is_empty()) {
                 REM_TEXT.set(String::new()); // Esc clears the field first, the next one closes
+            } else if CTX.take().is_some() {
+                // the menu alone closes
             } else if k == Kind::Start && OPEN_PIN_GROUP.get().is_some() {
                 close_pin_group(hw, false); // Esc closes the group pop-up (and cancels any rename)
-            } else if CTX.with_borrow(|c| c.is_some()) {
-                CTX.set(None);
             } else if PASS.with_borrow(|p| p.is_some()) {
                 PASS.set(None);
             } else if k == Kind::Start && QUERY.with_borrow(|q| !q.is_empty()) {
@@ -2194,6 +2215,10 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
             InvalidateRect(hw, null(), 0);
             repaint_bar();
+        }
+        WM_KEYDOWN if matches!(wp as u16, VK_DOWN | VK_UP) && CTX.with_borrow(|c| c.is_some()) => {
+            OVER.set(ctx_step(wp as u16 == VK_DOWN));
+            InvalidateRect(hw, null(), 0);
         }
         WM_KEYDOWN if k == Kind::Start && GROUP_RENAME.with_borrow(|r| r.is_some()) => {
             if handle_group_rename_key(hw, wp) {
@@ -2244,7 +2269,18 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             let c = wp as u32;
             if c == 27 {
                 return 0; // handled in WM_KEYDOWN(VK_ESCAPE)
-            } else if k == Kind::Cal && !CAL_MINI.get() {
+            }
+            if c == 13 && CTX.with_borrow(|c| c.is_some()) {
+                if let Some(a @ Act::Ctx(_)) = OVER.get() {
+                    run_act(a, zeroed(), 0);
+                }
+                if FLY.get().is_some() {
+                    InvalidateRect(hw, null(), 0);
+                }
+                return 0;
+            }
+            CTX.set(None); // typing goes on under it
+            if k == Kind::Cal && !CAL_MINI.get() {
                 // typing in the calendar goes to the reminder field (the month alone has none)
                 REM_PAST.set(false);
                 match c {
@@ -2548,6 +2584,39 @@ mod tests {
             proc(hwnd, WM_MOUSEWHEEL, 120 << 16, 0);
             assert_eq!(SCROLL_Y.get(), 0);
             assert_ne!(GetUpdateRect(hwnd, null_mut(), 0), 0);
+            FH.set(null_mut());
+            FLY.set(None);
+            DestroyWindow(hwnd);
+        }
+    }
+
+    /// An app's menu in Start: inside the panel however close to its edge it is asked for, the arrow keys pass over what
+    /// cannot be chosen, and Esc closes the menu and not Start.
+    #[test]
+    fn the_app_menu_of_start_stays_inside_and_answers_the_keys() {
+        use super::*;
+        unsafe {
+            let hwnd = CreateWindowExW(WS_EX_NOACTIVATE, wide("STATIC").as_ptr(), null(), WS_POPUP, -32000, -32000, 600, 400, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+            assert!(!hwnd.is_null());
+            FH.set(hwnd);
+            FLY.set(Some(Kind::Start));
+            let items = vec![("Open", Do::Launch), ("Run as administrator", Do::Admin), ("Remove", Do::Pin)];
+            open_ctx(hwnd, "app".into(), (595, 395), CTX_W_APP, items, None);
+            let rs = ctx_rects();
+            assert_eq!(rs.len(), 3);
+            assert!(rs.iter().all(|(r, _)| r.left > 0 && r.top > 0 && r.right < 600 && r.bottom < 400));
+            assert!(OVER.get().is_none());
+            for want in [0, 2, 0] {
+                proc(hwnd, WM_KEYDOWN, VK_DOWN as usize, 0); // no administrator for this one: passed over
+                assert!(OVER.get() == Some(Act::Ctx(want)));
+            }
+            proc(hwnd, WM_KEYDOWN, VK_UP as usize, 0);
+            assert!(OVER.get() == Some(Act::Ctx(2)));
+            run_act(Act::Ctx(1), zeroed(), 0);
+            assert!(CTX.with_borrow(|c| c.is_some()), "nothing happens on a greyed item");
+            proc(hwnd, WM_KEYDOWN, VK_ESCAPE as usize, 0);
+            assert!(CTX.with_borrow(|c| c.is_none()) && FLY.get() == Some(Kind::Start));
+            OVER.set(None);
             FH.set(null_mut());
             FLY.set(None);
             DestroyWindow(hwnd);

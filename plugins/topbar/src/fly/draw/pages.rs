@@ -621,26 +621,32 @@ pub(super) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small:
             SelectObject(dc, f_txt);
             text(dc, "VPN", vr, pal().accent, DT_CENTER);
         }
-        // the right-click menu unfolds downward from where it was opened (drawn whole with animation effects off)
-        if let Some((ssid, mx, my, t0)) = CTX.with_borrow(|c| c.clone()) {
-            let items = ctx_items(&ssid);
-            let t = if winrust_common::motion::enabled() { ease((now_ms().saturating_sub(t0) as f32 / 150.0).min(1.0)) } else { 1.0 };
-            if t < 1.0 {
-                BUSY.set(true);
-            }
-            let full = sc(12 + CTX_ROW * items.len() as i32);
-            let mr = RECT { left: mx, top: my, right: mx + sc(CTX_W), bottom: my + (full as f32 * (0.4 + 0.6 * t)) as i32 };
-            fill(dc, RECT { left: mr.left - 1, top: mr.top + sc(2), right: mr.right + 1, bottom: mr.bottom + sc(4) }, mix(pal().bg, 0, if style().light() { 0.12 } else { 0.5 }), sc(14));
-            surface(dc, mr, card, sc(12));
-            for ((ir, a), (label, what)) in ctx_rects().iter().zip(&items) {
-                if ir.bottom > mr.bottom - sc(4) {
-                    break; // still unfolding
-                }
-                g(*a, *ir, card, if *what == 2 { mix(card, BAD, 0.12) } else { mix(card, pal().text, 0.06) }, sc(8));
-                SelectObject(dc, f_txt);
-                text(dc, label, RECT { left: ir.left + sc(12), ..*ir }, if *what == 2 { BAD } else { pal().text }, DT_LEFT);
-            }
+}
+
+/// The panel's right-click menu unfolds downward from where it was opened (drawn whole with animation effects off).
+pub(super) unsafe fn paint_ctx(dc: HDC, f_txt: HFONT) {
+    CTX.with_borrow(|c| {
+        let Some(c) = c else { return };
+        let card = card();
+        let t = if winrust_common::motion::enabled() { ease((now_ms().saturating_sub(c.since) as f32 / 150.0).min(1.0)) } else { 1.0 };
+        if t < 1.0 {
+            BUSY.set(true);
         }
+        let full = sc(12 + CTX_ROW * c.items.len() as i32);
+        let mr = RECT { left: c.at.0, top: c.at.1, right: c.at.0 + sc(c.w), bottom: c.at.1 + (full as f32 * (0.4 + 0.6 * t)) as i32 };
+        fill(dc, RECT { left: mr.left - 1, top: mr.top + sc(2), right: mr.right + 1, bottom: mr.bottom + sc(4) }, mix(pal().bg, 0, if style().light() { 0.12 } else { 0.5 }), sc(14));
+        surface(dc, mr, card, sc(12));
+        SelectObject(dc, f_txt);
+        for (j, ((ir, a), (label, what))) in ctx_rects().into_iter().zip(&c.items).enumerate() {
+            if ir.bottom > mr.bottom - sc(4) {
+                break; // still unfolding
+            }
+            let (off, bad) = (c.off(j), *what == Do::Forget);
+            glow(dc, ir.top * 4096 + ir.left + 1_000_000, OVER.get() == Some(a) && !off, ir, card, if bad { mix(card, BAD, 0.12) } else { mix(card, pal().text, 0.06) }, sc(8));
+            let ink = if off { mix(pal().dim, card, 0.5) } else if bad { BAD } else { pal().text };
+            text(dc, label, RECT { left: ir.left + sc(12), right: ir.right - sc(8), ..ir }, ink, DT_LEFT | DT_END_ELLIPSIS);
+        }
+    });
 }
 
 pub(super) unsafe fn paint_menu(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_title: HFONT, f_semi: HFONT, f_gs: HFONT) {

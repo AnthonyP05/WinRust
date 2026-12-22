@@ -145,6 +145,7 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
         Kind::Start if crate::mac() => mac_start(dc, w, h, &hot, [f_txt, f_small, f_glyph, f_gs]),
         Kind::Start => paint_start(dc, k, w, h, f_txt, f_small, f_glyph, f_semi, f_title, f_label),
     }
+    paint_ctx(dc, f_txt);
 
     drop(_pc);
     if style().glass() {
