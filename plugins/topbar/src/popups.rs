@@ -10,7 +10,7 @@ thread_local! {
     pub(super) static TIP: RefCell<String> = const { RefCell::new(String::new()) };
     static TIP_VOL_OSD: Cell<bool> = const { Cell::new(false) };
     pub(super) static TIP_BTNS: RefCell<Vec<(RECT, shot::NoticeBtn)>> = const { RefCell::new(Vec::new()) }; // the notice's buttons and their rects
-    pub(super) static TIP_THUMB: RefCell<Option<(String, HBITMAP)>> = const { RefCell::new(None) }; // the notice's picture, loaded once per file
+    static TIP_THUMB: RefCell<Option<(String, (i32, i32), HBITMAP)>> = const { RefCell::new(None) }; // the notice's picture at the size it is drawn (null: the file is none)
     pub(super) static TRAY_MENU_OWNER: Cell<u32> = const { Cell::new(0) };
     static TRAY_MENU_UNTIL: Cell<u64> = const { Cell::new(0) }; // after a right click: whoever comes to the front until then shows the menu
     pub(super) static TF_ANIM: Cell<(u64, i32, i32)> = const { Cell::new((0, 0, 0)) }; // tray flyout: when it opened, its final x, y
@@ -540,33 +540,43 @@ pub(super) fn repaint_tip() {
     unsafe { InvalidateRect(TIPWND.get(), null(), 0) }; // no erase: the paint covers every pixel itself
 }
 
-/// The notice's picture as a bitmap: GDI+ reads the file once, GDI stretches it into the bar afterwards.
-unsafe fn thumb_of(path: &str) -> Option<HBITMAP> {
+/// The notice's picture as a bitmap `w`×`h`, null when the file is not a picture. It is read and scaled once: the notice is
+/// drawn 20 times a second, and scaling a whole screen down each time took a sixth of a processor core.
+unsafe fn thumb_of(path: &str, w: i32, h: i32) -> HBITMAP {
     use windows_sys::Win32::Graphics::GdiPlus::{GdipCreateBitmapFromFile, GdipCreateHBITMAPFromBitmap, GdipDisposeImage, GpBitmap};
-    if let Some(hb) = TIP_THUMB.with_borrow(|t| t.as_ref().filter(|(p, _)| p == path).map(|(_, hb)| *hb)) {
-        return Some(hb);
+    if let Some(hb) = TIP_THUMB.with_borrow(|t| t.as_ref().filter(|(p, size, _)| p == path && *size == (w, h)).map(|t| t.2)) {
+        return hb;
     }
-    if let Some((_, hb)) = TIP_THUMB.with_borrow_mut(|t| t.take()) {
-        DeleteObject(hb);
+    thumb_drop();
+    let (mut bm, mut full, mut small): (*mut GpBitmap, HBITMAP, HBITMAP) = (null_mut(), null_mut(), null_mut());
+    if GdipCreateBitmapFromFile(wide(path).as_ptr(), &mut bm) == 0 && !bm.is_null() {
+        GdipCreateHBITMAPFromBitmap(bm as _, &mut full, 0xFF00_0000);
+        GdipDisposeImage(bm as _);
     }
-    let mut bm: *mut GpBitmap = null_mut();
-    if GdipCreateBitmapFromFile(wide(path).as_ptr(), &mut bm) != 0 || bm.is_null() {
-        return None;
+    let mut b: BITMAP = zeroed();
+    if !full.is_null() && GetObjectW(full as _, size_of::<BITMAP>() as i32, &mut b as *mut _ as *mut _) > 0 && b.bmWidth > 0 {
+        let scr = GetDC(null_mut());
+        let (from, to) = (CreateCompatibleDC(scr), CreateCompatibleDC(scr));
+        small = mac::dib(scr, w, h).0;
+        let old = (SelectObject(from, full), SelectObject(to, small));
+        SetStretchBltMode(to, HALFTONE);
+        SetBrushOrgEx(to, 0, 0, null_mut());
+        StretchBlt(to, 0, 0, w, h, from, 0, 0, b.bmWidth, b.bmHeight, SRCCOPY);
+        SelectObject(from, old.0);
+        SelectObject(to, old.1);
+        DeleteDC(from);
+        DeleteDC(to);
+        ReleaseDC(null_mut(), scr);
     }
-    let mut hb: HBITMAP = null_mut();
-    let ok = GdipCreateHBITMAPFromBitmap(bm as _, &mut hb, 0xFF00_0000) == 0 && !hb.is_null();
-    GdipDisposeImage(bm as _);
-    if !ok {
-        return None;
-    }
-    TIP_THUMB.set(Some((path.to_string(), hb)));
-    Some(hb)
+    DeleteObject(full);
+    TIP_THUMB.set(Some((path.to_string(), (w, h), small)));
+    small
 }
 
 /// The notice's picture is not on screen anymore: its bitmap goes too.
 fn thumb_drop() {
     TIP_THUMB.with_borrow_mut(|t| {
-        if let Some((_, hb)) = t.take() {
+        if let Some((_, _, hb)) = t.take() {
             unsafe { DeleteObject(hb) };
         }
     });
@@ -576,16 +586,14 @@ fn thumb_drop() {
 /// joins, crisp at any DPI, palette-coloured. No icon font is asked for, so nothing can ever come out as a
 /// missing-glyph box.
 #[derive(Clone, Copy, PartialEq)]
-enum NoticeIcon { ChevL, ChevR, Copy, Edit, Folder, Close, Camera }
+enum NoticeIcon { ChevL, ChevR, Copy, Edit, Play, Folder, Close, Camera }
 
 /// One figure on the icon's path, in the glyph's 24-unit box mapped into the button (`o`: the box's top-left
 /// in pixels, `k`: pixels per unit); `close` joins the last point back to the first.
 unsafe fn icon_lines(path: *mut GpPath, o: (f32, f32), k: f32, pts: &[(f32, f32)], close: bool) {
     use windows_sys::Win32::Graphics::GdiPlus::{GdipAddPathLine2, GdipClosePathFigure, GdipStartPathFigure, PointF};
     let v: Vec<PointF> = pts.iter().map(|&(x, y)| PointF { X: o.0 + x * k, Y: o.1 + y * k }).collect();
-    if close {
-        GdipStartPathFigure(path);
-    }
+    GdipStartPathFigure(path); // or a line would lead here from the end of the one before
     GdipAddPathLine2(path, v.as_ptr(), v.len() as i32);
     if close {
         GdipClosePathFigure(path);
@@ -623,13 +631,14 @@ unsafe fn notice_icon(dc: HDC, i: NoticeIcon, r: RECT, c: u32) {
             NoticeIcon::ChevL => icon_lines(path, o, k, &[(15.0, 5.0), (8.5, 12.0), (15.0, 19.0)], false),
             NoticeIcon::ChevR => icon_lines(path, o, k, &[(9.0, 5.0), (15.5, 12.0), (9.0, 19.0)], false),
             NoticeIcon::Copy => {
-                icon_round_rect(path, o, k, 9.5, 9.5, 12.0, 12.0, 2.5); // the page behind
-                icon_lines(path, o, k, &[(15.0, 5.0), (4.0, 5.0), (2.5, 6.5), (2.5, 17.0), (4.0, 18.5), (15.0, 18.5)], false); // the page in front
+                icon_round_rect(path, o, k, 8.5, 8.5, 13.0, 13.0, 4.0); // the page in front
+                icon_lines(path, o, k, &[(5.0, 15.5), (4.0, 15.5), (2.5, 14.0), (2.5, 4.0), (4.0, 2.5), (14.0, 2.5), (15.5, 4.0), (15.5, 5.0)], false); // what is seen of the one behind
             }
             NoticeIcon::Edit => {
                 icon_lines(path, o, k, &[(16.5, 3.5), (19.5, 6.5), (7.0, 19.0), (3.0, 20.0), (4.0, 16.0)], true); // the pencil
                 icon_lines(path, o, k, &[(12.0, 20.0), (21.0, 20.0)], false); // the line it writes on
             }
+            NoticeIcon::Play => icon_lines(path, o, k, &[(6.5, 4.0), (19.5, 12.0), (6.5, 20.0)], true),
             NoticeIcon::Folder => icon_lines(path, o, k, &[(22.0, 18.5), (20.0, 20.5), (4.0, 20.5), (2.0, 18.5), (2.0, 5.0), (4.0, 3.0), (9.0, 3.0), (11.0, 6.0), (20.0, 6.0), (22.0, 8.0)], true),
             NoticeIcon::Close => {
                 icon_lines(path, o, k, &[(6.5, 6.5), (17.5, 17.5)], false);
@@ -659,23 +668,18 @@ unsafe fn notice_icon(dc: HDC, i: NoticeIcon, r: RECT, c: u32) {
 unsafe fn draw_thumb(dc: HDC, r: RECT, path: &str) {
     let rgn = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, rr(8), rr(8));
     SelectClipRgn(dc, rgn);
-    let mut drew = false;
-    if let Some(hb) = thumb_of(path) {
-        let mut bm: BITMAP = zeroed();
-        if GetObjectW(hb as _, size_of::<BITMAP>() as i32, &mut bm as *mut _ as *mut _) > 0 && bm.bmWidth > 0 {
-            let mdc = CreateCompatibleDC(dc);
-            let old = SelectObject(mdc, hb as _);
-            SetStretchBltMode(dc, HALFTONE);
-            SetBrushOrgEx(dc, 0, 0, null_mut());
-            StretchBlt(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, mdc, 0, 0, bm.bmWidth, bm.bmHeight, SRCCOPY);
-            SelectObject(mdc, old);
-            DeleteDC(mdc);
-            drew = true;
-        }
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    let hb = thumb_of(path, w, h);
+    if !hb.is_null() {
+        let mdc = CreateCompatibleDC(dc);
+        let old = SelectObject(mdc, hb as _);
+        BitBlt(dc, r.left, r.top, w, h, mdc, 0, 0, SRCCOPY);
+        SelectObject(mdc, old);
+        DeleteDC(mdc);
     }
     SelectClipRgn(dc, null_mut());
     DeleteObject(rgn);
-    if !drew {
+    if hb.is_null() {
         fill(dc, r, mix(pal().bg, pal().hover, 0.6), sc(8));
         notice_icon(dc, NoticeIcon::Camera, RECT { left: (r.left + r.right - sc(26)) / 2, top: (r.top + r.bottom - sc(26)) / 2, right: (r.left + r.right + sc(26)) / 2, bottom: (r.top + r.bottom + sc(26)) / 2 }, pal().dim); // the camera: the file did not read
     }
@@ -686,16 +690,14 @@ unsafe fn draw_thumb(dc: HDC, r: RECT, path: &str) {
 
 /// One word's width in the bar's font (already selected on `dc`).
 unsafe fn text_w(dc: HDC, s: &str) -> i32 {
-    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    DrawTextW(dc, wide(s).as_ptr(), -1, &mut r, DT_CALCRECT | DT_NOPREFIX | DT_SINGLELINE);
-    r.right
+    winrust_common::dwrite::measure_text(dc, s, 0, DT_SINGLELINE | DT_NOPREFIX).0 // as `text` draws it: GDI's own measure is shorter, and the end was cut off
 }
 
-/// The notice bar's geometry: one 60-px line — [‹] [picture] [›] · ● title / time · size · Click to edit ·
-/// [Copy] [Edit] [folder] [×] — measured from its texts. Callers keep the bar's font selected on `dc`.
-struct NoticeGeo {
-    w: i32,
-    h: i32,
+/// The notice bar's geometry: one 60-px line — [‹] [picture] [›] · ● title / Click to edit · [copy] [edit]
+/// [folder] [×], the buttons as icons — measured from its texts. Callers keep the bar's font selected on `dc`.
+pub(super) struct NoticeGeo {
+    pub(super) w: i32,
+    pub(super) h: i32,
     thumb: RECT,
     title: RECT,
     count: RECT,
@@ -704,23 +706,23 @@ struct NoticeGeo {
     track: RECT,
 }
 
-unsafe fn notice_geo(dc: HDC) -> NoticeGeo {
+pub(super) unsafe fn notice_geo(dc: HDC) -> NoticeGeo {
     let (title, sub, _, sel, n) = shot::notice_data();
     let (pad, gap) = (sc(9), sc(10));
     let (bar_h, thumb_w, thumb_h) = (sc(60), sc(72), sc(44));
     let (btn_h, icon_w, xbtn) = (sc(30), sc(30), sc(26));
     let (ar_w, ar_h) = (sc(20), sc(34));
-    let copy_w = sc(14) + sc(5) + text_w(dc, &notice_label(shot::NoticeBtn::Copy)) + sc(20);
-    let edit_w = sc(14) + sc(5) + text_w(dc, &notice_label(shot::NoticeBtn::Edit)) + sc(20);
-    let video = shot::notice_video(); // a recording: nothing to copy, so no Copy button
-    let actions = if video { 0 } else { copy_w + sc(6) } + edit_w + sc(6) + icon_w + sc(6) + xbtn;
+    let icons: &[shot::NoticeBtn] = if shot::notice_video() { &[shot::NoticeBtn::Edit, shot::NoticeBtn::Folder] } else { &[shot::NoticeBtn::Copy, shot::NoticeBtn::Edit, shot::NoticeBtn::Folder] }; // nothing to copy of a recording
+    let actions = icons.len() as i32 * (icon_w + sc(6)) + xbtn;
     let arrows_w = if n > 1 { ar_w * 2 + sc(10) } else { 0 };
     let fixed = pad + arrows_w + thumb_w + gap + actions + pad;
     // the count ("2/2") rides the title's row after its word; both rows keep their insets (the dot's 14 on
     // the left, the sub's 6 on the right) inside the measure, or DrawText's ellipsis would cut the
     // "Click to edit" the bar is all about — the old measure did and the sub always lost its tail
     let count_w = if n > 1 { text_w(dc, &format!("{}/{}", sel, n)) + sc(6) } else { 0 };
-    let info_w = (text_w(dc, &title) + count_w + sc(14)).max(text_w(dc, &sub) + sc(20)).max(sc(60)).min((sc(680) - fixed).max(sc(60)));
+    // the second row has room for the name of each button: it takes the row while the pointer is on that button
+    let sub_w = icons.iter().chain(&[shot::NoticeBtn::Close]).map(|b| text_w(dc, &notice_label(*b))).fold(text_w(dc, &sub), i32::max);
+    let info_w = (text_w(dc, &title) + count_w + sc(20)).max(sub_w + sc(20)).max(sc(60)).min((sc(680) - fixed).max(sc(60)));
     let w = fixed + info_w;
     let h = bar_h;
     let mut x = pad;
@@ -738,22 +740,16 @@ unsafe fn notice_geo(dc: HDC) -> NoticeGeo {
     }
     x += gap;
     let dot_x = x + sc(6);
-    let count = RECT { left: dot_x + sc(8), top: sc(10), right: x + info_w, bottom: sc(28) };
-    let title = RECT { left: dot_x + sc(8), top: sc(10), right: x + info_w - count_w, bottom: sc(28) };
+    let count = RECT { left: dot_x + sc(8), top: sc(10), right: x + info_w - sc(6), bottom: sc(28) };
+    let title = RECT { left: dot_x + sc(8), top: sc(10), right: x + info_w - sc(6) - count_w, bottom: sc(28) };
     let sub = RECT { left: dot_x + sc(8), top: sc(32), right: x + info_w - sc(6), bottom: sc(50) };
     let mut rx = w - pad;
     let close = RECT { left: rx - xbtn, top: (h - xbtn) / 2, right: rx, bottom: (h + xbtn) / 2 };
     rx -= xbtn + sc(6);
-    let folder = RECT { left: rx - icon_w, top: (h - btn_h) / 2, right: rx, bottom: (h + btn_h) / 2 };
-    rx -= icon_w + sc(6);
-    let edit = RECT { left: rx - edit_w, top: (h - btn_h) / 2, right: rx, bottom: (h + btn_h) / 2 };
-    rx -= edit_w + sc(6);
-    if !video {
-        let copy = RECT { left: rx - copy_w, top: (h - btn_h) / 2, right: rx, bottom: (h + btn_h) / 2 };
-        btns.push((copy, shot::NoticeBtn::Copy));
+    for b in icons.iter().rev() {
+        btns.push((RECT { left: rx - icon_w, top: (h - btn_h) / 2, right: rx, bottom: (h + btn_h) / 2 }, *b));
+        rx -= icon_w + sc(6);
     }
-    btns.push((edit, shot::NoticeBtn::Edit));
-    btns.push((folder, shot::NoticeBtn::Folder));
     btns.push((close, shot::NoticeBtn::Close));
     let track = RECT { left: 1, top: h - sc(3), right: w - 1, bottom: h };
     NoticeGeo { w, h, thumb, title, count, sub, btns, track }
@@ -767,17 +763,16 @@ unsafe fn notice_pill(dc: HDC, r: RECT, hot: bool) {
 }
 
 /// The notice's bar (the prototype's horizontal line): the shot in a rounded card, a green dot before the
-/// title, the time · size · Click to edit line under it, Copy in the accent, Edit and the folder beside it,
-/// × at the end, ‹ › when older shots wait behind, and the fade line along the bottom edge. Every word paints
+/// title, what a click does under it (or the name of the button under the pointer), copy, edit and the folder
+/// as icons, × at the end, ‹ › when older shots wait behind, and the fade line along the bottom edge. Every word paints
 /// on the glass, so the text mode stays transparent — an opaque background would white whole rows out.
-unsafe fn paint_notice_bar(dc: HDC, r: RECT) {
+pub(super) unsafe fn paint_notice_bar(dc: HDC, r: RECT) {
     let f = tip_font();
     let of = SelectObject(dc, f);
     SetBkMode(dc, TRANSPARENT as i32);
     let (title, sub, thumb_path, sel, n) = shot::notice_data();
     let geo = notice_geo(dc);
-    // an icon-only pill draws its glyph in a square this big, centred: the optical size the labeled buttons'
-    // 14-px icons have, so the folder and the × do not loom over the words beside them
+    // a pill draws its glyph in a square this big, centred
     let sq = |rc: RECT, side: i32| RECT { left: (rc.left + rc.right - side) / 2, top: (rc.top + rc.bottom - side) / 2, right: (rc.left + rc.right + side) / 2, bottom: (rc.top + rc.bottom + side) / 2 };
     fill(dc, r, pal().line, sc(14));
     fill(dc, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, sc(14));
@@ -792,8 +787,9 @@ unsafe fn paint_notice_bar(dc: HDC, r: RECT) {
         let x0 = (geo.count.left + text_w(dc, &title) + sc(6)).min(geo.count.right - cw).max(geo.count.left); // after the title's word
         text(dc, &lbl, RECT { left: x0, top: geo.count.top, right: geo.count.right, bottom: geo.count.bottom }, pal().dim, DT_LEFT);
     }
-    text(dc, &sub, geo.sub, pal().dim, DT_LEFT);
     let hot = hot_notice_btn();
+    let name = hot.map(notice_label).filter(|n| !n.is_empty());
+    text(dc, name.as_deref().unwrap_or(&sub), geo.sub, pal().dim, DT_LEFT);
     for (rc, b) in &geo.btns {
         match *b {
             shot::NoticeBtn::Prev => {
@@ -804,23 +800,15 @@ unsafe fn paint_notice_bar(dc: HDC, r: RECT) {
                 notice_pill(dc, *rc, hot == Some(*b));
                 notice_icon(dc, NoticeIcon::ChevR, sq(*rc, sc(14)), pal().text);
             }
-            shot::NoticeBtn::Edit => {
+            shot::NoticeBtn::Copy | shot::NoticeBtn::Edit | shot::NoticeBtn::Folder => {
                 notice_pill(dc, *rc, hot == Some(*b));
-                let lbl = notice_label(*b);
-                let x0 = rc.left + (rc.right - rc.left - sc(19) - text_w(dc, &lbl)) / 2; // icon + gap + word, centred
-                notice_icon(dc, NoticeIcon::Edit, RECT { left: x0, top: rc.top, right: x0 + sc(14), bottom: rc.bottom }, pal().text);
-                text(dc, &lbl, RECT { left: x0 + sc(19), top: rc.top, right: rc.right - sc(6), bottom: rc.bottom }, pal().text, DT_LEFT);
-            }
-            shot::NoticeBtn::Folder => {
-                notice_pill(dc, *rc, hot == Some(*b));
-                notice_icon(dc, NoticeIcon::Folder, sq(*rc, sc(15)), pal().text);
-            }
-            shot::NoticeBtn::Copy => {
-                fill(dc, *rc, if hot == Some(*b) { mix(pal().accent, pal().text, 0.25) } else { pal().accent }, sc(8));
-                let lbl = notice_label(*b);
-                let x0 = rc.left + (rc.right - rc.left - sc(19) - text_w(dc, &lbl)) / 2; // icon + gap + word, centred
-                notice_icon(dc, NoticeIcon::Copy, RECT { left: x0, top: rc.top, right: x0 + sc(14), bottom: rc.bottom }, on_accent());
-                text(dc, &lbl, RECT { left: x0 + sc(19), top: rc.top, right: rc.right - sc(6), bottom: rc.bottom }, on_accent(), DT_LEFT);
+                let icon = match *b {
+                    shot::NoticeBtn::Copy => NoticeIcon::Copy,
+                    shot::NoticeBtn::Edit if shot::notice_video() => NoticeIcon::Play,
+                    shot::NoticeBtn::Edit => NoticeIcon::Edit,
+                    _ => NoticeIcon::Folder,
+                };
+                notice_icon(dc, icon, sq(*rc, sc(15)), pal().text);
             }
             shot::NoticeBtn::Close => {
                 if hot == Some(*b) {
@@ -1252,6 +1240,29 @@ fn a_notice_goes_along_with_the_bar() {
         edgeline::update();
         winrust_common::pace::stop(bar, 4);
         for w in [bar, tip] { DestroyWindow(w); }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_notice_is_a_picture_a_line_and_icons() {
+    unsafe {
+        let dc = CreateCompatibleDC(null_mut());
+        for (video, icons) in [(false, 3), (true, 2)] {
+            shot::hold(&["C:\\a.png"], video);
+            assert!(!shot::notice_data().1.contains(char::is_numeric), "neither its time nor its size");
+            let geo = notice_geo(dc);
+            let btns = |close| geo.btns.iter().filter(move |b| (b.1 == shot::NoticeBtn::Close) == close).map(|b| b.0).collect::<Vec<_>>();
+            assert_eq!(btns(false).len(), icons);
+            let mut row = btns(false);
+            row.extend(btns(true));
+            row.sort_by_key(|r| r.left);
+            assert!(row[..icons].iter().all(|r| r.right - r.left == sc(30) && r.bottom - r.top == sc(30)), "all alike");
+            assert!(row.windows(2).all(|r| r[0].right < r[1].left), "side by side");
+            assert!(geo.sub.right < row[0].left && geo.title.right < row[0].left && geo.count.right < row[0].left && row[icons].right < geo.w);
+        }
+        shot::forget_notice();
+        DeleteDC(dc);
     }
 }
 

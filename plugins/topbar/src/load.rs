@@ -204,3 +204,43 @@ unsafe fn refresh_status_values() {
     read_volume();
     read_wifi();
 }
+
+/// The screenshot's notice, drawn 20 times a second for as long as it is up. TOPBAR_SHOT: a picture file to show in it,
+/// TOPBAR_PIC: where the drawn notice goes, as .bmp files, to look at.
+#[test]
+#[ignore = "a measurement; by hand"]
+fn load_of_the_notice() {
+    unsafe {
+        stand_in();
+        let r = rate();
+        let shot = std::env::var("TOPBAR_SHOT").unwrap_or_default();
+        for (name, files, video) in [("one", vec![shot.as_str()], false), ("three", vec![shot.as_str(); 3], false), ("video", vec!["C:\\Videos\\2026-12-22 13-05-11.mp4"], true)] {
+            shot::hold(&files, video);
+            let scr = GetDC(null_mut());
+            let dc = CreateCompatibleDC(scr);
+            let f = tip_font();
+            let of = SelectObject(dc, f);
+            let geo = popups::notice_geo(dc);
+            SelectObject(dc, of);
+            DeleteObject(f);
+            let (w, h) = (geo.w, geo.h);
+            let (bmp, bits) = mac::dib(scr, w, h);
+            let old = SelectObject(dc, bmp);
+            let all = RECT { left: 0, top: 0, right: w, bottom: h };
+            cost(&format!("notice, {name} ({w}x{h})"), r, 20.0, || popups::paint_notice_bar(dc, all));
+            if let Ok(to) = std::env::var("TOPBAR_PIC") {
+                let px = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
+                let mut file = b"BM".to_vec();
+                for v in [54 + px.len() as u32, 0, 54, 40, w as u32, -h as u32, 1 | 32 << 16, 0, px.len() as u32, 0, 0, 0, 0] {
+                    file.extend(v.to_le_bytes());
+                }
+                file.extend(px);
+                std::fs::write(format!("{to}-{name}.bmp"), file).unwrap();
+            }
+            SelectObject(dc, old);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+            ReleaseDC(null_mut(), scr);
+        }
+    }
+}
