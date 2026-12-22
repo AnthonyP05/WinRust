@@ -758,10 +758,14 @@ pub(super) fn pin_order_file() -> PathBuf {
     appdata_file("topbar-pin-order.txt")
 }
 
-/// The pins' current order, as the .lnk file names, one per line.
+/// The pins' current order, one per line: the pin's key (target and arguments) when it has one, else its .lnk file
+/// name - so a shortcut Windows renames, recreates or duplicates keeps its place after a restart.
 pub(super) unsafe fn save_pin_order() {
-    let text: String = PINS.with_borrow(|p| p.iter().map(|x| format!("{}
-", std::path::Path::new(&wstr_of(&x.lnk)).file_name().unwrap_or_default().to_string_lossy())).collect());
+    let text: String = PINS.with_borrow(|p| p.iter().map(|x| {
+        let k = pin_key(&x.lnk);
+        let line = if k.0.is_empty() { std::path::Path::new(&wstr_of(&x.lnk)).file_name().unwrap_or_default().to_string_lossy().into_owned() } else { crate::pins::key_line(&k) };
+        format!("{line}\n")
+    }).collect());
     let _ = std::fs::write(pin_order_file(), text);
 }
 
