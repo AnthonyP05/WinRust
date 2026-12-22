@@ -28,6 +28,8 @@ pub enum Style {
 pub const ALL: [Style; 11] = [Style::Normal, Style::Terminal, Style::Dock, Style::Tiling, Style::Road, Style::Ruby, Style::Win98, Style::Win7, Style::Win11Light, Style::Win11Dark, Style::Mac];
 pub const OPACITIES: [u8; 6] = [100, 85, 70, 55, 40, 0];
 pub const ICON_SIZES: [u8; 6] = [50, 60, 70, 80, 90, 100];
+/// The most frames a second an animation may use; 0 = as many as the display shows.
+pub const FRAME_RATES: [u8; 3] = [0, 120, 60];
 pub const SIDES: [Side; 4] = [Side::Bottom, Side::Top, Side::Left, Side::Right];
 pub const AUTOHIDES: [AutoHide; 3] = [AutoHide::Off, AutoHide::Smart, AutoHide::Always];
 
@@ -36,7 +38,7 @@ pub const SHARED_FILES: &[&str] = &[
     "style.txt", "colors.txt", "side.txt", "autohide.txt", "bar-size.txt", "icon-size.txt",
     "bar-opacity.txt", "align-left.txt", "start-left.txt", "floating.txt", "themes.txt",
     "lang.txt", "glass.txt", "dock-apps.txt", "oxid-welcome.txt", "icons.txt",
-    "windows-looks.txt", "tray-all.txt", "alttab-monitor.txt", "ui-font.txt",
+    "windows-looks.txt", "tray-all.txt", "alttab-monitor.txt", "ui-font.txt", "frame-rate.txt",
 ];
 
 /// %ProgramData%\WinRust, where shared look and bar settings live.
@@ -348,7 +350,7 @@ pub fn reload() {
     for f in [&FLOATING, &ALIGN_LEFT, &TRAY_ALL, &START_LEFT, &ALTTAB_MON] {
         f.invalidate();
     }
-    for c in [&HIDE, &SIDE, &SIZE, &ICON_SIZE, &OPACITY] {
+    for c in [&HIDE, &SIDE, &SIZE, &ICON_SIZE, &OPACITY, &FRAME_RATE] {
         c.invalidate();
     }
     GLASS.invalidate();
@@ -971,6 +973,21 @@ pub fn try_set_bar_opacity(v: u8) -> io::Result<()> {
 
 pub fn set_bar_opacity(v: u8) {
     let _ = try_set_bar_opacity(v);
+}
+
+static FRAME_RATE: CachedU8 = CachedU8::new("frame-rate.txt", 0);
+
+/// The user's limit for animations (`pace`), one of `FRAME_RATES`; 0 = as fast as the display. Re-read once a second.
+pub fn frame_rate() -> u8 {
+    FRAME_RATE.get(parse_frame_rate)
+}
+
+fn parse_frame_rate(s: Option<String>) -> u8 {
+    s.and_then(|s| s.trim().parse().ok()).filter(|v| FRAME_RATES.contains(v)).unwrap_or(0)
+}
+
+pub fn try_set_frame_rate(v: u8) -> io::Result<()> {
+    FRAME_RATE.set(v, &v.to_string())
 }
 
 /// A saved look (a "template"): the style, the user's colours and the bar's opacity. One per line of
@@ -1601,7 +1618,13 @@ mod tests {
         for &name in SHARED_FILES {
             assert!(seen.insert(name), "duplicate shared file {name}");
         }
-        for required in ["icons.txt", "windows-looks.txt", "tray-all.txt", "alttab-monitor.txt", "style.txt", "colors.txt", "ui-font.txt"] {
+        for v in FRAME_RATES {
+            assert_eq!(parse_frame_rate(Some(format!(" {v}\n"))), v);
+        }
+        for other in [None, Some("".into()), Some("fast".into()), Some("90".into()), Some("300".into())] {
+            assert_eq!(parse_frame_rate(other), 0); // no file or not a choice: the display's rate
+        }
+        for required in ["frame-rate.txt", "icons.txt", "windows-looks.txt", "tray-all.txt", "alttab-monitor.txt", "style.txt", "colors.txt", "ui-font.txt"] {
             assert!(seen.contains(required), "missing shared file {required}");
         }
         assert!(ICON_SIZES.iter().all(|&v| valid_icon_size(v) == Some(v)));

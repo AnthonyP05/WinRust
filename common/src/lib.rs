@@ -31,6 +31,7 @@ pub mod mft;
 pub mod mft_runs;
 pub mod mods;
 pub mod motion;
+pub mod pace;
 pub mod place;
 pub mod policy;
 pub mod power;
