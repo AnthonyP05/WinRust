@@ -215,14 +215,9 @@ impl Style {
     pub fn mono(self) -> bool {
         self == Style::Terminal
     }
-    /// Dark text on a light background. Windows 11 light is not on a dark background of the user's own.
+    /// Dark text on a light background.
     pub fn light(self) -> bool {
-        match self {
-            Style::Road | Style::Win98 => true,
-            Style::Win11Light => dark_on_light(pal_of(self)),
-            Style::Mac => mac_light(),
-            _ => false,
-        }
+        matches!(self, Style::Road | Style::Win98 | Style::Win11Light) || (self == Style::Mac && mac_light())
     }
 }
 
@@ -609,17 +604,13 @@ pub const GOOD: u32 = rgb(48, 209, 88);
 pub const WARN: u32 = rgb(255, 214, 10);
 pub const BAD: u32 = rgb(255, 69, 58);
 
-/// The colours of style `s` itself, without the user's.
-fn base_pal(s: Style) -> &'static Pal {
-    if s == Style::Mac && mac_light() { &MAC_LIGHT } else { &PALS[ALL.iter().position(|&a| a == s).unwrap_or(0)] }
+/// The style's own colours, without the user's.
+fn base_pal() -> &'static Pal {
+    if style() == Style::Mac && mac_light() { &MAC_LIGHT } else { &PALS[ALL.iter().position(|&s| s == style()).unwrap_or(0)] }
 }
 
 pub fn pal() -> &'static Pal {
-    pal_of(style())
-}
-
-fn pal_of(s: Style) -> &'static Pal {
-    let base = base_pal(s);
+    let base = base_pal();
     let Some(o) = custom_colors() else { return base };
     // one leaked copy per (style, overrides): a handful at most, and pal() has to hand out a reference
     static CACHE: std::sync::Mutex<Vec<(usize, [u32; 7], &'static Pal)>> = std::sync::Mutex::new(Vec::new());
@@ -628,9 +619,7 @@ fn pal_of(s: Style) -> &'static Pal {
     if let Some(e) = v.iter().find(|e| e.0 == key && e.1 == o) {
         return e.2;
     }
-    // Windows 11 light puts its text on nothing but the background; Oxid and White road have glass and facets under theirs
-    let p = if s == Style::Win11Light { legible_pal(base, o) } else { custom_pal(base, o) };
-    let p: &'static Pal = Box::leak(Box::new(p));
+    let p: &'static Pal = Box::leak(Box::new(custom_pal(base, o)));
     v.push((key, o, p));
     p
 }
@@ -655,43 +644,29 @@ fn custom_pal(base: &Pal, o: [u32; 7]) -> Pal {
 
 /// `pal()` for a menu, whose text stands on nothing but the background.
 pub(crate) fn menu_pal() -> Pal {
-    legible_pal(base_pal(style()), custom_colors().unwrap_or([u32::MAX; 7]))
+    legible_pal(base_pal(), custom_colors().unwrap_or([u32::MAX; 7]))
 }
 
 /// As `custom_pal`, but the style's text gives way to the style's background colour where it cannot be read on the user's
-/// background: a light style's black on black. Hover and lines follow, and the accent is lifted until words in it can be
-/// read as well. A text or accent colour the user picked stays.
+/// background: a light style's black on black. Hover and lines follow. A text colour the user picked stays.
 fn legible_pal(base: &Pal, mut o: [u32; 7]) -> Pal {
     let p = custom_pal(base, o);
     if o[5] != u32::MAX || contrast(p.text, p.bg) >= 3.0 {
         return p;
     }
     o[5] = base.bg;
-    if o[4] == u32::MAX {
-        // no further than a third of the way: it is still the style's accent, and white on it is still legible
-        let lift = |i: i32| mix(base.accent, base.bg, i as f32 * 0.04);
-        o[4] = (0..8).map(lift).find(|&c| contrast(c, p.bg) >= 4.5).unwrap_or(lift(8));
-    }
     custom_pal(base, o)
 }
 
 /// The contrast of two colours as WCAG counts it: 1 (the same) to 21 (black and white); under 3 nothing is legible.
 fn contrast(a: u32, b: u32) -> f32 {
-    let (a, b) = (brightness(a), brightness(b));
-    a.max(b) / a.min(b)
-}
-
-/// 0.05 (black) to 1.05 (white).
-fn brightness(c: u32) -> f32 {
     let lin = |v: u32| match (v & 255) as f32 / 255.0 {
         s if s <= 0.04045 => s / 12.92,
         s => ((s + 0.055) / 1.055).powf(2.4),
     };
-    0.2126 * lin(c) + 0.7152 * lin(c >> 8) + 0.0722 * lin(c >> 16) + 0.05
-}
-
-fn dark_on_light(p: &Pal) -> bool {
-    brightness(p.text) < brightness(p.bg)
+    let bright = |c: u32| 0.2126 * lin(c) + 0.7152 * lin(c >> 8) + 0.0722 * lin(c >> 16) + 0.05;
+    let (a, b) = (bright(a), bright(b));
+    a.max(b) / a.min(b)
 }
 
 /// Names of the colours the user can set, in the order of `Pal`'s fields (bg, line, hover, active, accent, text, dim).
@@ -1188,7 +1163,7 @@ pub fn card() -> u32 {
 
 /// Text and glyphs drawn on an accent fill.
 pub fn on_accent() -> u32 {
-    if style().light() || matches!(style(), Style::Ruby | Style::Mac | Style::Win11Light) { rgb(255, 255, 255) } else { pal().bg }
+    if style().light() || matches!(style(), Style::Ruby | Style::Mac) { rgb(255, 255, 255) } else { pal().bg }
 }
 
 /// `a` moved toward `b` by `t` (0..1), per channel.
@@ -1583,7 +1558,7 @@ mod tests {
     fn windows_11_styles_have_light_and_dark_palettes() {
         assert_eq!(Style::parse("WIN11-LIGHT"), Style::Win11Light);
         assert_eq!(Style::parse("win11-dark"), Style::Win11Dark);
-        assert!(dark_on_light(&PALS[8])); // `light()` goes by the colours of whoever runs this
+        assert!(Style::Win11Light.light());
         assert!(!Style::Win11Dark.light());
         assert!(!Style::Win11Light.square() && !Style::Win11Dark.square());
         assert!(!Style::Win11Light.beta() && !Style::Win11Dark.beta());
@@ -1601,9 +1576,6 @@ mod tests {
         // Windows 11 light on black: the style's own light grey, hover and line go with it
         let p = legible_pal(light, [0, NO, NO, NO, NO, NO, NO]);
         assert_eq!((p.bg, p.text, p.hover, p.line), (0, light.bg, mix(0, light.bg, 0.07), mix(0, light.bg, 0.12)));
-        // its blue can be read on the black, and white on the blue
-        assert!(contrast(p.accent, 0) >= 4.5 && contrast(p.accent, 0xFF_FFFF) >= 4.5, "{:06x}", p.accent);
-        assert_eq!(legible_pal(light, [0, NO, NO, NO, light.accent, NO, NO]).accent, light.accent); // one the user picked stays
         // nothing else changes: no own colours, a legible pair, a text colour the user picked
         for (base, o) in [(light, [NO; 7]), (light, [rgb(255, 250, 200), NO, NO, NO, NO, NO, NO]), (&PALS[2], [0, NO, NO, NO, NO, NO, NO]), (light, [0, NO, NO, NO, NO, rgb(20, 20, 20), NO])] {
             assert_eq!(all(legible_pal(base, o)), all(custom_pal(base, o)));
@@ -1616,14 +1588,6 @@ mod tests {
             }
         }
         assert!((contrast(0, 0xFF_FFFF) - 21.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn windows_11_light_is_dark_on_a_dark_background_of_the_users_own() {
-        const NO: u32 = u32::MAX;
-        let light = |bg, text| dark_on_light(&legible_pal(&PALS[8], [bg, NO, NO, NO, NO, text, NO]));
-        assert!(light(NO, NO) && light(rgb(255, 250, 200), NO) && light(rgb(160, 160, 160), NO));
-        assert!(!light(0, NO) && !light(rgb(0, 0, 90), rgb(255, 255, 255)));
     }
 
     #[test]
