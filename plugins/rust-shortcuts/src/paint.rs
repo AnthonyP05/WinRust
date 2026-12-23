@@ -79,7 +79,7 @@ unsafe fn shape(dc: HDC, r: RECT, color: u32, d: i32) {
 
 unsafe fn text(dc: HDC, font: isize, s: &str, r: RECT, color: u32, flags: u32) {
     let old = SelectObject(dc, font as _);
-    SetTextColor(dc, color);
+    SetTextColor(dc, winrust_common::style::ink_at(dc, r, flags, color));
     SetBkMode(dc, TRANSPARENT as i32);
     let mut rr = r;
     DrawTextW(dc, wide(s).as_ptr(), -1, &mut rr, flags | DT_NOPREFIX);
@@ -101,7 +101,7 @@ pub(crate) unsafe fn frame(hwnd: HWND) {
     };
     set(20, !winrust_common::style::style().light() as u32);
     set(35, t.side);
-    set(36, t.fg);
+    set(36, winrust_common::style::ink(t.fg, t.side));
     set(34, t.sep);
     set(33, if t.square { 1 } else { 2 });
 }

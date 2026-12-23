@@ -79,7 +79,7 @@ unsafe extern "system" fn wnd(h: HWND, msg: u32, wp: usize, lp: isize) -> isize 
             return 1;
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
-            SetTextColor(wp as _, if GetDlgCtrlID(lp as _) == STATUS { pal().dim } else { pal().text });
+            SetTextColor(wp as _, winrust_common::style::ink(if GetDlgCtrlID(lp as _) == STATUS { pal().dim } else { pal().text }, pal().bg));
             SetBkColor(wp as _, pal().bg);
             return v.surface as _;
         }

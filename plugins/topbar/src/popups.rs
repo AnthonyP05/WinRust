@@ -615,6 +615,7 @@ unsafe fn icon_round_rect(path: *mut GpPath, o: (f32, f32), k: f32, x: f32, y: f
 /// One icon of the notice's bar, drawn centred in `r`. `c` is a COLORREF; the stroke is its opaque ARGB.
 unsafe fn notice_icon(dc: HDC, i: NoticeIcon, r: RECT, c: u32) {
     use windows_sys::Win32::Graphics::GdiPlus::{FillModeAlternate, GdipAddPathEllipse, GdipCreateFromHDC, GdipCreatePath, GdipCreatePen1, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen, GdipDrawPath, GdipSetPenEndCap, GdipSetPenLineJoin, GdipSetPenStartCap, GdipSetPixelOffsetMode, GdipSetSmoothingMode, GpGraphics, GpPath, GpPen, LineCapRound, LineJoinRound, PixelOffsetModeHalf, SmoothingModeAntiAlias, UnitPixel};
+    let c = winrust_common::style::ink_at(dc, r, DT_CENTER, c);
     let mut g: *mut GpGraphics = null_mut();
     if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
         return;

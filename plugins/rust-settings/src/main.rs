@@ -431,8 +431,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             WM_CTLCOLOREDIT => {
                 let t = theme();
-                SetTextColor(wp as HDC, t.fg);
                 let bg = if GetDlgCtrlID(lp as HWND) == APP_SEARCH { t.card } else { t.bg };
+                SetTextColor(wp as HDC, winrust_common::style::ink(t.fg, bg));
                 SetBkColor(wp as HDC, bg);
                 SetDCBrushColor(wp as HDC, bg);
                 GetStockObject(DC_BRUSH) as LRESULT

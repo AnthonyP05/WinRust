@@ -23,7 +23,7 @@ impl Prompt {
         let font = CreateFontW(-self.px(size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr());
         let old = SelectObject(dc, font);
         SetBkMode(dc, TRANSPARENT as i32);
-        SetTextColor(dc, color);
+        SetTextColor(dc, winrust_common::style::ink_at(dc, r, flags, color));
         let h = DrawTextW(dc, wide(title).as_ptr(), -1, &mut r, flags | DT_NOPREFIX);
         SelectObject(dc, old);
         DeleteObject(font);

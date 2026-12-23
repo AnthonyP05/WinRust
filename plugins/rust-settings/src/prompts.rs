@@ -249,18 +249,14 @@ pub(super) unsafe fn wifi_menu(hwnd: HWND, x: i32, y: i32) {
         if let Some((name, id)) = device {
             let connected = bt::state().paired.iter().any(|d| d.id == id && d.connected);
             let act_label = if connected {
-                wide(t!("Отключить", "Disconnect", ja: "切断", pt: "Desconectar", zh: "断开连接", es: "Desconectar", de: "Trennen", fr: "Déconnecter", tr: "Bağlantıyı kes", tw: "中斷連線"))
+                t!("Отключить", "Disconnect", ja: "切断", pt: "Desconectar", zh: "断开连接", es: "Desconectar", de: "Trennen", fr: "Déconnecter", tr: "Bağlantıyı kes", tw: "中斷連線")
             } else {
-                wide(t!("Подключить", "Connect", ja: "接続", pt: "Conectar", zh: "连接", es: "Conectar", de: "Verbinden", fr: "Connecter", tr: "Bağlan", tw: "連線"))
+                t!("Подключить", "Connect", ja: "接続", pt: "Conectar", zh: "连接", es: "Conectar", de: "Verbinden", fr: "Connecter", tr: "Bağlan", tw: "連線")
             };
-            let remove = wide(t!("Удалить устройство", "Remove device", ja: "デバイスを削除", pt: "Remover dispositivo", zh: "删除设备", es: "Quitar dispositivo", de: "Gerät entfernen", fr: "Supprimer l’appareil", tr: "Cihazı kaldır", tw: "移除裝置"));
-            let m = CreatePopupMenu();
-            AppendMenuW(m, MF_STRING, 1, act_label.as_ptr());
-            AppendMenuW(m, MF_STRING, 2, remove.as_ptr());
+            let remove = t!("Удалить устройство", "Remove device", ja: "デバイスを削除", pt: "Remover dispositivo", zh: "删除设备", es: "Quitar dispositivo", de: "Gerät entfernen", fr: "Supprimer l’appareil", tr: "Cihazı kaldır", tw: "移除裝置");
             let mut pt = POINT { x, y };
             ClientToScreen(hwnd, &mut pt);
-            let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, null());
-            DestroyMenu(m);
+            let cmd = winrust_common::menu::popup(hwnd, pt, APP.with_borrow(|a| a.dpi), &[(1, act_label), (2, remove)]);
             match cmd {
                 1 if connected => bt::disconnect(id, name, ping),
                 1 => bt::connect(id, name, ping),
@@ -277,14 +273,10 @@ pub(super) unsafe fn wifi_menu(hwnd: HWND, x: i32, y: i32) {
         });
         let Some(n) = hit else { return };
         let Some(profile) = n.profile.clone() else { return };
-        let (on, off, forget) = (wide(t!("Подключить", "Connect", ja: "接続", pt: "Conectar", zh: "连接", es: "Conectar", de: "Verbinden", fr: "Connecter", tr: "Bağlan", tw: "連線")), wide(t!("Отключить", "Disconnect", ja: "切断", pt: "Desconectar", zh: "断开连接", es: "Desconectar", de: "Trennen", fr: "Déconnecter", tr: "Bağlantıyı kes", tw: "中斷連線")), wide(t!("Забыть сеть", "Forget network", ja: "ネットワークを削除", pt: "Esquecer rede", zh: "忘记网络", es: "Olvidar red", de: "Netzwerk entfernen", fr: "Oublier le réseau", tr: "Ağı unut", tw: "忘記網路")));
-        let m = CreatePopupMenu();
-        AppendMenuW(m, MF_STRING, 1, if n.connected { off.as_ptr() } else { on.as_ptr() });
-        AppendMenuW(m, MF_STRING, 2, forget.as_ptr());
+        let (on, off, forget) = (t!("Подключить", "Connect", ja: "接続", pt: "Conectar", zh: "连接", es: "Conectar", de: "Verbinden", fr: "Connecter", tr: "Bağlan", tw: "連線"), t!("Отключить", "Disconnect", ja: "切断", pt: "Desconectar", zh: "断开连接", es: "Desconectar", de: "Trennen", fr: "Déconnecter", tr: "Bağlantıyı kes", tw: "中斷連線"), t!("Забыть сеть", "Forget network", ja: "ネットワークを削除", pt: "Esquecer rede", zh: "忘记网络", es: "Olvidar red", de: "Netzwerk entfernen", fr: "Oublier le réseau", tr: "Ağı unut", tw: "忘記網路"));
         let mut pt = POINT { x, y };
         ClientToScreen(hwnd, &mut pt);
-        let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, null());
-        DestroyMenu(m);
+        let cmd = winrust_common::menu::popup(hwnd, pt, APP.with_borrow(|a| a.dpi), &[(1, if n.connected { off } else { on }), (2, forget)]);
         match cmd {
             1 if n.connected => drop(wifi::disconnect()),
             1 => wifi_click(hwnd, n),

@@ -250,7 +250,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_ERASEBKGND => return 1,
         WM_SETFOCUS => { if let Some(e) = CH.with_borrow(|c| c.as_ref().map(|c| c.edit)) { SetFocus(e); } }
         WM_CTLCOLOREDIT => {
-            SetTextColor(wp as HDC, pal().text);
+            SetTextColor(wp as HDC, winrust_common::style::ink(pal().text, ui::pill()));
             SetBkColor(wp as HDC, ui::pill());
             return CH.with_borrow(|c| c.as_ref().map_or(0, |c| c.pill));
         }

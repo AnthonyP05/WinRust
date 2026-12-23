@@ -201,7 +201,7 @@ pub fn dark_title(h: HWND) {
         set(20, !winrust_common::style::style().light() as i32); // immersive dark mode, except on the light style
         set(33, if winrust_common::style::style().square() { 1 } else { 2 }); // round corners, square in the terminal and tiling styles
         set(35, pal().bg as i32); // caption
-        set(36, pal().text as i32); // caption text
+        set(36, winrust_common::style::ink(pal().text, pal().bg) as i32); // caption text
         set(34, pal().line as i32); // border
     }
 }
@@ -319,7 +319,7 @@ fn style_list_with_font(list: HWND, body: isize) {
         SetWindowTheme(list, w(if light { "Explorer" } else { "DarkMode_Explorer" }).as_ptr(), ptr::null());
         let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
         SetWindowTheme(hdr, w(if light { "ItemsView" } else { "DarkMode_ItemsView" }).as_ptr(), ptr::null());
-        for (m, c) in [(LVM_SETBKCOLOR, listbg()), (LVM_SETTEXTBKCOLOR, listbg()), (LVM_SETTEXTCOLOR, pal().text)] { SendMessageW(list, m, 0, c as isize); }
+        for (m, c) in [(LVM_SETBKCOLOR, listbg()), (LVM_SETTEXTBKCOLOR, listbg()), (LVM_SETTEXTCOLOR, winrust_common::style::ink(pal().text, listbg()))] { SendMessageW(list, m, 0, c as isize); }
         SendMessageW(list, WM_SETFONT, body as usize, 1);
         row_height(list, SendMessageW(list, LVM_GETVIEW, 0, 0) == LV_VIEW_DETAILS as isize);
         SetWindowSubclass(list, Some(list_sub), 1, 0); // paints the column header (the theme alone leaves it dim)
@@ -1544,7 +1544,7 @@ unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id:
     }
     if m == WM_CTLCOLOREDIT {
         let dc = wp as HDC;
-        SetTextColor(dc, pal().text);
+        SetTextColor(dc, winrust_common::style::ink(pal().text, pill()));
         SetBkColor(dc, pill());
         if BRUSH.get() == 0 { BRUSH.set(CreateSolidBrush(pill()) as isize); }
         return BRUSH.get();
@@ -1894,7 +1894,7 @@ pub(crate) unsafe fn fill(dc: HDC, r: RECT, c: u32, rad: i32) {
 }
 
 pub(crate) unsafe fn text(dc: HDC, s: &str, mut r: RECT, c: u32, flags: u32) {
-    SetTextColor(dc, c);
+    SetTextColor(dc, winrust_common::style::ink_at(dc, r, flags, c));
     DrawTextW(dc, w(s).as_ptr(), -1, &mut r, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
@@ -2230,7 +2230,7 @@ unsafe extern "system" fn tip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
     let f = font(12, 400, ui_face()) as HFONT;
     let of = SelectObject(dc, f);
     SetBkMode(dc, TRANSPARENT as i32);
-    SetTextColor(dc, pal().text); // the tip follows the current style, so its label stays readable in dark and light themes
+    SetTextColor(dc, winrust_common::style::ink(pal().text, pal().bg)); // the tip follows the current style, so its label stays readable in dark and light themes
     let mut tr = rc(sc(10), sc(5), r.right - sc(9), r.bottom - sc(5));
     TIPTEXT.with_borrow(|s| { DrawTextW(dc, w(s).as_ptr(), -1, &mut tr, DT_LEFT | DT_NOPREFIX | DT_WORDBREAK); });
     SelectObject(dc, of);
@@ -2521,7 +2521,7 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
         WM_CTLCOLOREDIT => {
             // the address box: white text on the pill's colour
             let dc = wp as HDC;
-            SetTextColor(dc, pal().text);
+            SetTextColor(dc, winrust_common::style::ink(pal().text, pill()));
             SetBkColor(dc, pill());
             if BRUSH.get() == 0 { BRUSH.set(CreateSolidBrush(pill()) as isize); }
             return BRUSH.get();

@@ -3,7 +3,10 @@
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed},
+    sync::{
+        LazyLock, OnceLock,
+        atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed},
+    },
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, PostMessageW, RegisterWindowMessageW};
 
@@ -43,7 +46,13 @@ pub const SHARED_FILES: &[&str] = &[
 
 /// %ProgramData%\WinRust, where shared look and bar settings live.
 pub fn data_dir() -> Option<PathBuf> {
-    Some(PathBuf::from(crate::launch::program_data_dir()).join("WinRust"))
+    dir().map(Path::to_path_buf)
+}
+
+/// `data_dir`, for which Windows is asked only once: every `pal()` comes by here.
+fn dir() -> Option<&'static Path> {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    Some(DIR.get_or_init(|| PathBuf::from(crate::launch::program_data_dir()).join("WinRust")))
 }
 
 /// %ProgramData%\WinRust\`name`.
@@ -253,7 +262,7 @@ impl Flag {
         self.val.load(Relaxed) == 1
     }
     fn get(&self, default: impl FnOnce() -> bool) -> bool {
-        self.get_in(data_dir().as_deref(), default)
+        self.get_in(dir(), default)
     }
     fn set_in(&self, dir: Option<&Path>, on: bool) -> io::Result<()> {
         write_file_in(dir, self.file, if on { "1" } else { "0" })?;
@@ -296,7 +305,7 @@ impl CachedU8 {
         self.val.load(Relaxed)
     }
     fn get(&self, parse: impl FnOnce(Option<String>) -> u8) -> u8 {
-        self.get_in(data_dir().as_deref(), parse)
+        self.get_in(dir(), parse)
     }
     fn set_in(&self, dir: Option<&Path>, val: u8, text: &str) -> io::Result<()> {
         write_file_in(dir, self.file, text)?;
@@ -333,7 +342,7 @@ impl<T: Clone> Cached<T> {
         slot.clone()
     }
     fn get(&self, parse: impl FnOnce(Option<&str>) -> T) -> T {
-        self.get_in(data_dir().as_deref(), parse)
+        self.get_in(dir(), parse)
     }
     fn store(&self, val: T) {
         *self.val.lock().unwrap_or_else(|e| e.into_inner()) = val;
@@ -604,9 +613,17 @@ pub const GOOD: u32 = rgb(48, 209, 88);
 pub const WARN: u32 = rgb(255, 214, 10);
 pub const BAD: u32 = rgb(255, 69, 58);
 
+/// The style's own colours, without the user's.
+fn base_pal() -> &'static Pal {
+    if style() == Style::Mac && mac_light() { &MAC_LIGHT } else { &PALS[ALL.iter().position(|&s| s == style()).unwrap_or(0)] }
+}
+
 pub fn pal() -> &'static Pal {
-    let base = if style() == Style::Mac && mac_light() { &MAC_LIGHT } else { &PALS[ALL.iter().position(|&s| s == style()).unwrap_or(0)] };
-    let Some(o) = custom_colors() else { return base };
+    let base = base_pal();
+    custom_colors().map_or(base, |o| kept_pal(base, o))
+}
+
+fn kept_pal(base: &'static Pal, o: [u32; 7]) -> &'static Pal {
     // one leaked copy per (style, overrides): a handful at most, and pal() has to hand out a reference
     static CACHE: std::sync::Mutex<Vec<(usize, [u32; 7], &'static Pal)>> = std::sync::Mutex::new(Vec::new());
     let key = base as *const Pal as usize;
@@ -635,6 +652,113 @@ fn custom_pal(base: &Pal, o: [u32; 7]) -> Pal {
         text,
         dim: get(6, if derive { mix(bg, text, 0.55) } else { base.dim }),
     }
+}
+
+/// `pal()` for a menu, whose text stands on nothing but the background.
+pub(crate) fn menu_pal() -> Pal {
+    legible_pal(base_pal(), custom_colors().unwrap_or([u32::MAX; 7]))
+}
+
+/// As `custom_pal`, but the style's text gives way to the style's background colour where it cannot be read on the user's
+/// background: a light style's black on black. Hover and lines follow. A text colour the user picked stays.
+fn legible_pal(base: &Pal, mut o: [u32; 7]) -> Pal {
+    let p = custom_pal(base, o);
+    if o[5] != u32::MAX || contrast(p.text, p.bg) >= 3.0 {
+        return p;
+    }
+    o[5] = base.bg;
+    custom_pal(base, o)
+}
+
+/// The palette and the light colour for its text, where the style's own text cannot be read on the user's background:
+/// Windows 11's light style over a dark one. A text colour the user picked stays.
+pub(crate) fn unlit() -> Option<(&'static Pal, u32)> {
+    if style() != Style::Win11Light {
+        return None;
+    }
+    let own = custom_colors().filter(|o| o[5] == u32::MAX)?;
+    let base = base_pal();
+    let p = kept_pal(base, own);
+    (contrast(p.text, p.bg) < 3.0).then_some((p, base.bg))
+}
+
+/// The colour for text of colour `c` that stands on `behind`. It is `c`, except in Windows 11's light style on a dark
+/// background of the user's own: the cards stay white and their text dark there, but text straight on the background
+/// is near black on black, and gets as light as it was dark. Text that can be read stays as it is.
+pub fn ink(c: u32, behind: u32) -> u32 {
+    unlit().map_or(c, |(p, light)| lit(c, behind, p, light))
+}
+
+/// `ink` for text that is about to be drawn into `r` with the DT_ flags `format`: it stands on what `dc` shows there now.
+///
+/// # Safety
+/// `dc` must be a valid device context.
+pub unsafe fn ink_at(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: windows_sys::Win32::Foundation::RECT, format: u32, c: u32) -> u32 {
+    use windows_sys::Win32::Graphics::Gdi::{CLR_INVALID, GetClipBox, GetPixel};
+    let Some((p, light)) = unlit() else { return c };
+    unsafe {
+        let mut seen = r;
+        GetClipBox(dc, &mut seen);
+        seen = windows_sys::Win32::Foundation::RECT { left: r.left.max(seen.left), top: r.top.max(seen.top), right: r.right.min(seen.right), bottom: r.bottom.min(seen.bottom) };
+        let (x, y) = spot(seen, format);
+        match GetPixel(dc, x, y) {
+            CLR_INVALID => c, // nothing of it shows
+            behind => lit(c, behind, p, light),
+        }
+    }
+}
+
+/// The place that tells what a text with the DT_ flags `format` stands on, `seen` being the part of its box that shows.
+pub(crate) fn spot(seen: windows_sys::Win32::Foundation::RECT, format: u32) -> (i32, i32) {
+    use windows_sys::Win32::Graphics::Gdi::{DT_CENTER, DT_RIGHT};
+    let (left, right) = (seen.left, seen.right - 1);
+    let x = if format & DT_CENTER != 0 { (left + right) / 2 } else if format & DT_RIGHT != 0 { right } else { left };
+    (x, (seen.top + seen.bottom) / 2)
+}
+
+/// `c` with the text colour in it exchanged for `light`. `c` may be the text colour itself or a shade of it: blended with
+/// the background (dimmed, disabled, fading in) or with the accent (under the pointer).
+pub(crate) fn lit(c: u32, behind: u32, p: &Pal, light: u32) -> u32 {
+    if contrast(p.text, behind) >= 3.0 || contrast(c, behind) >= 3.0 {
+        return c;
+    }
+    let from_bg = |v: u32| [0, 8, 16].map(|s| ((v >> s) & 255) as f32 - ((p.bg >> s) & 255) as f32);
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let (v, text, accent) = (from_bg(c), from_bg(p.text), from_bg(p.accent));
+    // v = a * text + b * accent, as near as it gets
+    let (tt, ta, aa) = (dot(text, text), dot(text, accent), dot(accent, accent));
+    let det = tt * aa - ta * ta;
+    let (a, b) = if tt < 1.0 {
+        (1.0, 0.0) // the text is the background
+    } else if det < 0.01 * tt * aa {
+        (dot(v, text) / tt, 0.0)
+    } else {
+        ((dot(v, text) * aa - dot(v, accent) * ta) / det, (dot(v, accent) * tt - dot(v, text) * ta) / det)
+    };
+    if (0..3).any(|i| (v[i] - a * text[i] - b * accent[i]).abs() > 6.0) {
+        return c; // a colour of its own
+    }
+    let a = a.clamp(0.0, 1.0);
+    [0, 8, 16].iter().fold(0, |out, &s| {
+        let ch = |v: u32| ((v >> s) & 255) as f32;
+        out | ((ch(c) + a * (ch(light) - ch(p.text))).round().clamp(0.0, 255.0) as u32) << s
+    })
+}
+
+/// The contrast of two colours as WCAG counts it: 1 (the same) to 21 (black and white); under 3 nothing is legible.
+fn contrast(a: u32, b: u32) -> f32 {
+    // worked out once for the 256 values there are: it is asked for every text drawn
+    static LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
+        std::array::from_fn(|v| match v as f32 / 255.0 {
+            s if s <= 0.04045 => s / 12.92,
+            s => ((s + 0.055) / 1.055).powf(2.4),
+        })
+    });
+    let linear = &*LINEAR;
+    let lin = |v: u32| linear[(v & 255) as usize];
+    let bright = |c: u32| 0.2126 * lin(c) + 0.7152 * lin(c >> 8) + 0.0722 * lin(c >> 16) + 0.05;
+    let (a, b) = (bright(a), bright(b));
+    a.max(b) / a.min(b)
 }
 
 /// Names of the colours the user can set, in the order of `Pal`'s fields (bg, line, hover, active, accent, text, dim).
@@ -1549,6 +1673,53 @@ mod tests {
         assert_eq!(PALS[9].bg, rgb(32, 32, 32));
         assert_eq!(PALS[8].accent, rgb(0, 103, 192));
         assert_eq!(PALS[9].accent, rgb(96, 205, 255));
+    }
+
+    #[test]
+    fn a_menu_is_legible_on_a_background_of_the_users_own() {
+        const NO: u32 = u32::MAX;
+        let light = &PALS[8];
+        let all = |p: Pal| [p.bg, p.line, p.hover, p.active, p.accent, p.text, p.dim];
+        // Windows 11 light on black: the style's own light grey, hover and line go with it
+        let p = legible_pal(light, [0, NO, NO, NO, NO, NO, NO]);
+        assert_eq!((p.bg, p.text, p.hover, p.line), (0, light.bg, mix(0, light.bg, 0.07), mix(0, light.bg, 0.12)));
+        // nothing else changes: no own colours, a legible pair, a text colour the user picked
+        for (base, o) in [(light, [NO; 7]), (light, [rgb(255, 250, 200), NO, NO, NO, NO, NO, NO]), (&PALS[2], [0, NO, NO, NO, NO, NO, NO]), (light, [0, NO, NO, NO, NO, rgb(20, 20, 20), NO])] {
+            assert_eq!(all(legible_pal(base, o)), all(custom_pal(base, o)));
+        }
+        // every style on every kind of background
+        for base in PALS.iter().chain([&MAC_LIGHT]) {
+            for i in 0..512 {
+                let bg = rgb((i & 7) as u8 * 36, (i >> 3 & 7) as u8 * 36, (i >> 6) as u8 * 36);
+                assert!(contrast(legible_pal(base, [bg, NO, NO, NO, NO, NO, NO]).text, bg) >= 3.0, "{:06x} on {bg:06x}", base.text);
+            }
+        }
+        assert!((contrast(0, 0xFF_FFFF) - 21.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn dark_text_on_a_dark_background_of_the_users_own_is_lit() {
+        let base = &PALS[ALL.iter().position(|&s| s == Style::Win11Light).unwrap()];
+        let mut o = [u32::MAX; 7];
+        o[0] = rgb(0, 0, 0);
+        let p = custom_pal(base, o);
+        let on = |c, behind| lit(c, behind, &p, base.bg);
+        // on the background, and on what is a little lighter: under the pointer, pressed
+        assert_eq!(on(p.text, p.bg), base.bg);
+        assert_eq!(on(p.text, p.hover), base.bg);
+        assert_eq!(on(p.text, p.active), base.bg);
+        assert!(contrast(on(p.dim, p.bg), p.bg) >= 4.5);
+        // a shade stays the same share of the text
+        let near = |a: u32, b: u32| [0, 8, 16].iter().all(|s| ((a >> s) & 255).abs_diff((b >> s) & 255) <= 6);
+        assert!(near(on(mix(p.bg, p.text, 0.3), p.bg), mix(p.bg, base.bg, 0.3)));
+        assert!(near(on(mix(p.text, p.accent, 0.5), p.bg), mix(base.bg, p.accent, 0.5)));
+        assert_eq!(on(p.bg, p.bg), p.bg);
+        // the text of the white cards, what can be read and colours of their own stay
+        assert_eq!(on(p.text, rgb(255, 255, 255)), p.text);
+        assert_eq!(on(mix(rgb(255, 255, 255), p.text, 0.05), rgb(255, 255, 255)), mix(rgb(255, 255, 255), p.text, 0.05));
+        assert_eq!(on(p.accent, p.bg), p.accent);
+        assert_eq!(on(BAD, p.bg), BAD);
+        assert_eq!(on(mix(p.bg, BAD, 0.2), p.bg), mix(p.bg, BAD, 0.2));
     }
 
     #[test]
