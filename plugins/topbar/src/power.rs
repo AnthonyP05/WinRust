@@ -313,7 +313,8 @@ pub(crate) fn close_bar() {
 /// Draws the power buttons; `cell(start, len)` is the button's rectangle along the bar.
 pub(super) unsafe fn paint_power(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, cell: impl Fn(i32, i32) -> RECT) {
     let pill = cell(l.power.0, l.power.1 - l.power.0);
-    let button_font = if mac_dock() { f_glyph } else { navigation_font(cell(0, sc(32)), f_glyph) };
+    // among the status symbols, so as big as they are unless a size is chosen for the buttons
+    let button_font = if mac_dock() || opt(Opt::NavigationIconPx) == 0 { f_glyph } else { navigation_font(cell(0, sc(32)), f_glyph) };
     if style().glass() {
         // the Oxid bar is glass: a solid pill hides the blur, so use the same soft hover wash as the other dock buttons (#1074)
         SelectObject(dc, button_font);
@@ -363,7 +364,7 @@ fn lead_row(search: usize, taskview: bool, trash: bool) -> &'static [i32] {
 /// The gear, compressed buttons and power group can have three different slot sizes.
 /// Each caller restores the original font before the next lookup.
 unsafe fn navigation_font(cell: RECT, fallback: HFONT) -> HFONT {
-    let Some(px) = crate::paint::navigation_px(cell) else { return fallback };
+    let px = crate::paint::navigation_px(cell);
     thread_local! {
         static NAV_FONTS: Cell<[(u64, HFONT); 3]> = const { Cell::new([(0, null_mut()); 3]) };
     }
@@ -412,7 +413,8 @@ pub(super) unsafe fn paint_lead(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, c
         }
         glow(dc, k, hot == k, icon_cell, pal().bg, pal().hover, sc(8));
         drawn(icon_cell.left, icon_cell.right);
-        text(dc, glyph, icon_cell, if hot == k { pal().text } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
+        let up = crate::paint::icon_lift();
+        text(dc, glyph, RECT { top: icon_cell.top - up, bottom: icon_cell.bottom - up, ..icon_cell }, if hot == k { pal().text } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
         SelectObject(dc, f_glyph);
     }
 }

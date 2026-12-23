@@ -131,7 +131,7 @@ impl Glass {
     fn load() -> Self {
         let mut cfg = st::glass_cfg();
         // sizes never set apart yet: shown as the nearest of the ones offered to what the dock has now
-        let old = 22.0 + 16.0 * st::icon_size() as f32 / 100.0;
+        let old = st::dock_old_icon(22);
         let height = st::dock_sizes(cfg.icon, cfg.dock, old).1;
         let icon = st::nearest_size(&st::DOCK_ICONS, if cfg.icon > 0 { cfg.icon as f32 } else { old });
         cfg.dock = st::DOCK_HEIGHTS[st::nearest_size(&st::DOCK_HEIGHTS, height)];

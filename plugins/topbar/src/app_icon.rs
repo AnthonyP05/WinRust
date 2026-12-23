@@ -32,17 +32,18 @@ pub fn logical(bar_size: u8, icons_pct: u8, setting: u32) -> i32 {
     }
 }
 
-/// The fixed taskbar button size includes Start, shortcuts and power. Keep a logical pixel
-/// free on either side when the bar compresses its buttons.
-pub fn navigation_px(setting: u32, scale: f32, slot: i32) -> Option<i32> {
-    if !APP_ICON_SIZES.contains(&setting) { return None; }
+/// How big Start, Search, Task View, the gear and the bin are drawn, px. Auto (0, or anything not offered) goes with the app
+/// icons `app` px big beside them, by the "Icons" percentage: 20 for their 24, as a symbol fills its box and most app icons
+/// leave a margin in theirs. Keep a logical pixel free on either side when the bar compresses its buttons.
+pub fn navigation_px(setting: u32, app: i32, icons_pct: u8, scale: f32, slot: i32) -> i32 {
     let margin = (scale as i32).max(1);
-    Some(((setting as f32 * scale).round() as i32).min(slot - 2 * margin).max(1))
+    let px = if APP_ICON_SIZES.contains(&setting) { setting as f32 * scale } else { app as f32 * 5.0 / 6.0 * icons_pct as f32 / 100.0 };
+    (px.round() as i32).min(slot - 2 * margin).max(1)
 }
 
-/// The requested width includes the gap between the two tiles.
-pub fn start_tile(px: Option<i32>, gap: i32, original: i32) -> i32 {
-    px.map_or(original, |width| (width / 2 - gap).max(1))
+/// One of Start's four tiles: the width includes the gap between two of them.
+pub fn start_tile(px: i32, gap: i32) -> i32 {
+    (px / 2 - gap).max(1)
 }
 
 #[cfg(test)]
@@ -50,25 +51,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn navigation_icons_keep_auto_and_invalid_values_on_the_original_path() {
+    fn navigation_icons_go_with_the_app_icons_unless_a_size_is_chosen() {
         for setting in [0, 1, 15, 21, 33, u32::MAX] {
-            assert_eq!(navigation_px(setting, 1.0, 56), None);
+            assert_eq!(navigation_px(setting, 24, 100, 1.0, 56), 20);
         }
+        assert_eq!(navigation_px(0, 16, 100, 1.0, 32), 13);
+        assert_eq!(navigation_px(0, 32, 100, 1.0, 48), 27);
+        assert_eq!(navigation_px(0, 24, 60, 1.0, 56), 12); // the "Icons" percentage
+        assert_eq!(navigation_px(0, 36, 100, 1.5, 84), 30); // the app icons' size is in px already
     }
 
     #[test]
     fn navigation_icons_scale_once_and_leave_room_in_crowded_buttons() {
         for size in APP_ICON_SIZES {
-            assert_eq!(navigation_px(size, 1.0, 56), Some(size as i32));
+            assert_eq!(navigation_px(size, 24, 60, 1.0, 56), size as i32);
         }
-        assert_eq!(navigation_px(24, 1.25, 70), Some(30));
-        assert_eq!(navigation_px(24, 2.0, 112), Some(48));
-        assert_eq!(navigation_px(32, 1.0, 16), Some(14));
-        assert_eq!(navigation_px(32, 1.0, 0), Some(1));
-        assert_eq!(start_tile(Some(24), 1, 6), 11);
-        assert_eq!(start_tile(Some(48), 2, 12), 22);
-        assert_eq!(start_tile(None, 1, 6), 6);
-        assert_eq!(start_tile(Some(1), 1, 6), 1);
+        assert_eq!(navigation_px(24, 24, 60, 1.25, 70), 30);
+        assert_eq!(navigation_px(24, 24, 60, 2.0, 112), 48);
+        assert_eq!(navigation_px(32, 24, 60, 1.0, 16), 14);
+        assert_eq!(navigation_px(32, 24, 60, 1.0, 0), 1);
+        assert_eq!(start_tile(24, 1), 11);
+        assert_eq!(start_tile(48, 2), 22);
+        assert_eq!(start_tile(1, 1), 1);
     }
 
     #[test]

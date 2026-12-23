@@ -693,7 +693,7 @@ unsafe fn paint(hwnd: HWND) {
                 app_mark(dc, RECT { left: x + (bw - pw) / 2, top: bot - sc(4), right: x + (bw + pw) / 2, bottom: bot - sc(1) }, bw, &b.wins, col, act || att, false);
             } else {
                 let isz = icon_px().min(bw - sc(6));
-                task_icon(dc, ic, x + (bw - isz) / 2, mid - isz / 2 - sc(2), isz, att, &b.wins);
+                task_icon(dc, ic, x + (bw - isz) / 2, mid - isz / 2 - crate::paint::icon_lift(), isz, att, &b.wins);
                 if !away && !b.wins.is_empty() {
                     let pw = if act { sc(18) } else { sc(6) };
                     app_mark(dc, RECT { left: x + (bw - pw) / 2, top: bot - sc(4), right: x + (bw + pw) / 2, bottom: bot - sc(1) }, bw, &b.wins, if act || att { pal().accent } else { pal().dim }, act || att, false);

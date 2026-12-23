@@ -51,7 +51,7 @@ fn size_step() -> i32 {
 /// size setting takes the icon from 30 to 38 px and the dock is 9 px more.
 fn sizes() -> (f32, f32) {
     let g = i18n::style::glass_cfg();
-    i18n::style::dock_sizes(g.icon, g.dock, (22 + size_step()) as f32 + 16.0 * i18n::style::icon_size() as f32 / 100.0)
+    i18n::style::dock_sizes(g.icon, g.dock, i18n::style::dock_old_icon(22 + size_step()))
 }
 
 /// The size of the side text and of the side symbols (1.0: 13 px and 16 px): they follow the dock's height.

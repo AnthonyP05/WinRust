@@ -195,7 +195,7 @@ unsafe fn reset_section(h: HWND, s: usize) {
         2 => {
             st::set_side(Side::Bottom);
             st::set_bar_size(1);
-            st::set_icon_size(60);
+            st::reset_icon_size();
             st::set_autohide_mode(st::AutoHide::Off);
             st::set_floating(false);
             off!(Opt::HideDelay, Opt::FitContent, Opt::AppIconPx, Opt::NoIconContrast, Opt::IndicatorStyle, Opt::FontPct, Opt::FloatDock, Opt::Spacing, Opt::TrayIconPx);

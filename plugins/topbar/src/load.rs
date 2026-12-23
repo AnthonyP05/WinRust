@@ -205,6 +205,27 @@ fn load_of_a_picture() {
     }
 }
 
+/// The bar as it is drawn, with the buttons' symbols on Auto and at every size offered, as .bmp files in the folder TOPBAR_PIC.
+#[test]
+#[ignore = "by hand, to look at"]
+fn pictures_of_the_bar() {
+    unsafe {
+        let to = std::env::var("TOPBAR_PIC").unwrap();
+        let bar = stand_in();
+        refresh_status_values();
+        SetWindowPos(bar, null_mut(), -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        for px in std::iter::once(0).chain(APP_ICON_SIZES) {
+            opt_vals()[Opt::NavigationIconPx as usize].store(px, Relaxed);
+            InvalidateRect(bar, null(), 0);
+            paint(bar);
+            let (dots, w, h) = paint::last_frame();
+            picture(&format!("{to}\\bar-{px}.bmp"), dots.as_ptr(), w, h);
+        }
+        winrust_common::pace::stop(bar, 4);
+        DestroyWindow(bar);
+    }
+}
+
 unsafe fn refresh_status_values() {
     read_volume();
     read_wifi();

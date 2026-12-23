@@ -1111,7 +1111,7 @@ pub fn themes_from_text(text: &str) -> Vec<Theme> {
 pub fn reset_all() {
     set_side(Side::Bottom);
     set_bar_size(1);
-    set_icon_size(60);
+    reset_icon_size();
     set_autohide_mode(AutoHide::Off);
     set_floating(false);
     set_align_left(!crate::win11()); // as a fresh install on this Windows: left on 10, centered on 11
@@ -1442,20 +1442,38 @@ pub fn set_bar_size(v: u8) {
     let _ = try_set_bar_size(v);
 }
 
-static ICON_SIZE: CachedU8 = CachedU8::new("icon-size.txt", 60);
+/// The size of the bar's symbols (network, volume, Start, Search...) until it is set, per cent of the size they were made
+/// for. The icon font's lines are one pixel thick at 16 px; at 60 % of that they fell between the pixels and blurred.
+const ICON_SIZE_DEFAULT: u8 = 100;
+static ICON_SIZE: CachedU8 = CachedU8::new("icon-size.txt", 0); // 0: never set
 
 fn valid_icon_size(v: u8) -> Option<u8> {
     (50..=100).contains(&v).then_some(v).filter(|v| v % 10 == 0)
 }
 
-/// Icon size as a percentage of the original, 60 by default. Re-read once a second.
+fn saved_icon_size() -> Option<u8> {
+    Some(ICON_SIZE.get(|s| s.and_then(|s| s.trim().parse::<u8>().ok()).and_then(valid_icon_size).unwrap_or(0))).filter(|&v| v > 0)
+}
+
+/// Icon size as a percentage of the original, 100 by default. Re-read once a second.
 pub fn icon_size() -> u8 {
-    ICON_SIZE.get(|s| s.and_then(|s| s.trim().parse::<u8>().ok()).and_then(valid_icon_size).unwrap_or(60))
+    saved_icon_size().unwrap_or(ICON_SIZE_DEFAULT)
+}
+
+/// The Oxid dock's app icon while the dock has no size of its own, logical px: `base` and up to 16 more by the icon size.
+/// An icon size that was never set counts as 60 % here: the dock keeps the size it has always had.
+pub fn dock_old_icon(base: i32) -> f32 {
+    base as f32 + 16.0 * saved_icon_size().unwrap_or(60) as f32 / 100.0
 }
 
 pub fn try_set_icon_size(v: u8) -> io::Result<()> {
-    let v = valid_icon_size(v).unwrap_or(60);
+    let v = valid_icon_size(v).unwrap_or(ICON_SIZE_DEFAULT);
     ICON_SIZE.set(v, &v.to_string())
+}
+
+/// Back to a size that was never set.
+pub fn reset_icon_size() {
+    let _ = ICON_SIZE.set(0, "");
 }
 
 pub fn set_icon_size(v: u8) {
