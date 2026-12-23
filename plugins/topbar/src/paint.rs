@@ -789,10 +789,10 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             if labeled {
                 let isz = (icon_px().min(labeled_icon_cap()).min((bot - top - sc(8)).max(sc(12))) as f32 * (1.0 - 0.10 * tp)) as i32;
                 let ix = x + sc(8);
-                task_icon(dc, ic, ix, mid - isz / 2 - sc(1) - (sc(1) as f32 * th) as i32, isz, att, &b.wins);
+                task_icon(dc, ic, ix, mid - isz / 2 - (sc(1) as f32 * th) as i32, isz, att, &b.wins);
                 let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
                 let tc = if act || att { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
-                text(dc, &b.title, RECT { left: ix + isz + sc(6), top, right: x + bw - sc(8), bottom: bot - sc(2) }, tc, DT_LEFT);
+                text(dc, &b.title, RECT { left: ix + isz + sc(6), top, right: x + bw - sc(8), bottom: bot }, tc, DT_LEFT);
                 let pw = sc(8) + (sc(16) as f32 * ta) as i32;
                 let py = bot - sc(4);
                 let col = if act || att { pal().accent } else if min { mix(pal().dim, pal().bg, 0.45) } else { pal().dim };
@@ -800,7 +800,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             } else {
                 // squeezes a little on click, lifts a pixel on hover; the size itself never changes
                 let isz = (icon_px().min(bw - sc(6)).min(bot - top - sc(4)) as f32 * (1.0 - 0.10 * tp)) as i32;
-                task_icon(dc, ic, x + (bw - isz) / 2, mid - isz / 2 - icon_lift() - (sc(1) as f32 * th) as i32, isz, att, &b.wins);
+                task_icon(dc, ic, x + (bw - isz) / 2, mid - isz / 2 - icon_lift(bot - top) - (sc(1) as f32 * th) as i32, isz, att, &b.wins);
                 if !b.wins.is_empty() {
                     let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
                     let pw = sc(6) + (sc(12) as f32 * ta) as i32; // the running-app pill stretches when its window is active
@@ -938,14 +938,14 @@ pub(super) fn navigation_px(r: RECT) -> i32 {
     app_icon::navigation_px(opt(Opt::NavigationIconPx), icon_px(), i18n::style::icon_size(), display_scale(), (r.right - r.left).min(r.bottom - r.top))
 }
 
-/// How far above the middle of a button its picture stands: the app icons make room for the line under a running app, and
-/// Start, Search and the rest stand level with them. On a side bar that line is beside the icon.
-pub(super) fn icon_lift() -> i32 {
-    if vert() { 0 } else { sc(2) }
+/// How far above the middle of a button, `cell` px high, its picture stands: Start, Search and the rest stand level with
+/// the app icons. On a side bar the line of a running app is beside the icon.
+pub(super) fn icon_lift(cell: i32) -> i32 {
+    if vert() { 0 } else { app_icon::lift(icon_px().min(cell - sc(4)), cell, display_scale()) }
 }
 
 pub(super) unsafe fn start_logo(dc: HDC, r: RECT, hover: f32, press: f32) {
-    let (cx, mid) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2 - icon_lift());
+    let (cx, mid) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2 - icon_lift(r.bottom - r.top));
     let g = sc(1).max(1);
     let tile = app_icon::start_tile(navigation_px(r), g);
     let room = ((r.right - r.left).min(r.bottom - r.top) / 2 - g).max(1);

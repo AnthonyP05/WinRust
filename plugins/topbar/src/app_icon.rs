@@ -41,6 +41,14 @@ pub fn navigation_px(setting: u32, app: i32, icons_pct: u8, scale: f32, slot: i3
     (px.round() as i32).min(slot - 2 * margin).max(1)
 }
 
+/// How far above the middle of its button, `cell` px high, a picture `px` big stands: not at all, unless it would touch the
+/// line under a running app, whose top is 4 logical px from the button's edge.
+pub fn lift(px: i32, cell: i32, scale: f32) -> i32 {
+    let s = |v: f32| (v * scale) as i32;
+    let below = cell / 2 + (px - px / 2) + s(1.0) - (cell - s(4.0));
+    below.min(cell / 2 - px / 2).max(0)
+}
+
 /// One of Start's four tiles: the width includes the gap between two of them.
 pub fn start_tile(px: i32, gap: i32) -> i32 {
     (px / 2 - gap).max(1)
@@ -73,6 +81,19 @@ mod tests {
         assert_eq!(start_tile(24, 1), 11);
         assert_eq!(start_tile(48, 2), 22);
         assert_eq!(start_tile(1, 1), 1);
+    }
+
+    #[test]
+    fn pictures_stand_in_the_middle_unless_they_touch_the_line_below() {
+        for px in [16, 20, 24, 28] {
+            assert_eq!(lift(px, 40, 1.0), 0);
+        }
+        assert_eq!(lift(32, 40, 1.0), 1); // from 3 to 35, the line begins at 36
+        assert_eq!(lift(36, 40, 1.0), 2); // the most a button takes: not out of its top
+        assert_eq!(lift(32, 48, 1.0), 0); // the large bar
+        assert_eq!(lift(16, 28, 1.0), 0); // the very small one
+        assert_eq!(lift(36, 60, 1.5), 0);
+        assert_eq!(lift(48, 60, 1.5), 1);
     }
 
     #[test]

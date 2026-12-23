@@ -684,16 +684,16 @@ unsafe fn paint(hwnd: HWND) {
             if labeled {
                 let isz = icon_px().min(labeled_icon_cap()).min((bot - top - sc(8)).max(sc(12)));
                 let ix = x + sc(8);
-                task_icon(dc, ic, ix, mid - isz / 2 - sc(1), isz, att, &b.wins);
+                task_icon(dc, ic, ix, mid - isz / 2, isz, att, &b.wins);
                 let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
                 let tc = if act || att { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
-                text(dc, &b.title, RECT { left: ix + isz + sc(6), top, right: x + bw - sc(8), bottom: bot - sc(2) }, tc, DT_LEFT);
+                text(dc, &b.title, RECT { left: ix + isz + sc(6), top, right: x + bw - sc(8), bottom: bot }, tc, DT_LEFT);
                 let pw = if act { sc(24) } else { sc(8) };
                 let col = if act || att { pal().accent } else if min { mix(pal().dim, pal().bg, 0.45) } else { pal().dim };
                 app_mark(dc, RECT { left: x + (bw - pw) / 2, top: bot - sc(4), right: x + (bw + pw) / 2, bottom: bot - sc(1) }, bw, &b.wins, col, act || att, false);
             } else {
                 let isz = icon_px().min(bw - sc(6));
-                task_icon(dc, ic, x + (bw - isz) / 2, mid - isz / 2 - crate::paint::icon_lift(), isz, att, &b.wins);
+                task_icon(dc, ic, x + (bw - isz) / 2, mid - isz / 2 - crate::paint::icon_lift(bot - top), isz, att, &b.wins);
                 if !away && !b.wins.is_empty() {
                     let pw = if act { sc(18) } else { sc(6) };
                     app_mark(dc, RECT { left: x + (bw - pw) / 2, top: bot - sc(4), right: x + (bw + pw) / 2, bottom: bot - sc(1) }, bw, &b.wins, if act || att { pal().accent } else { pal().dim }, act || att, false);

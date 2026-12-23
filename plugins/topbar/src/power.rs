@@ -413,7 +413,7 @@ pub(super) unsafe fn paint_lead(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, c
         }
         glow(dc, k, hot == k, icon_cell, pal().bg, pal().hover, sc(8));
         drawn(icon_cell.left, icon_cell.right);
-        let up = crate::paint::icon_lift();
+        let up = crate::paint::icon_lift(icon_cell.bottom - icon_cell.top);
         text(dc, glyph, RECT { top: icon_cell.top - up, bottom: icon_cell.bottom - up, ..icon_cell }, if hot == k { pal().text } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
         SelectObject(dc, f_glyph);
     }
