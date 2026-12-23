@@ -228,7 +228,7 @@ unsafe fn paint(hwnd: HWND) {
             SelectObject(mem, a.font as _);
             SetBkMode(mem, TRANSPARENT as _);
             let text = |s: &str, mut r: RECT, c: u32, fmt: u32| {
-                SetTextColor(mem, c);
+                SetTextColor(mem, winrust_common::style::ink_at(mem, r, fmt, c));
                 let t = wide(s);
                 DrawTextW(mem, t.as_ptr(), -1, &mut r, fmt);
             };

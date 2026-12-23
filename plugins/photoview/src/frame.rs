@@ -14,7 +14,7 @@ pub(super) fn apply(hwnd: HWND) {
         (false, DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT)
     } else {
         let p = winrust_common::style::pal();
-        (!winrust_common::style::style().light(), p.bg, p.text)
+        (!winrust_common::style::style().light(), p.bg, winrust_common::style::ink(p.text, p.bg))
     };
     let set = |attr: i32, value: u32| unsafe { DwmSetWindowAttribute(hwnd, attr as u32, (&raw const value).cast(), size_of::<u32>() as u32) };
     set(DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(dark));
