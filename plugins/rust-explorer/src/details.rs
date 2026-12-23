@@ -739,7 +739,7 @@ unsafe fn draw_chars(dc: HDC, font: HFONT, chars: &[char], x: i32, y: i32, lh: i
     let wide = w(&s);
     let mut r = RECT { left: x, top: y, right: x + sc(4000), bottom: y + lh };
     SelectObject(dc, font);
-    SetTextColor(dc, color);
+    SetTextColor(dc, winrust_common::style::ink_at(dc, r, 0, color));
     DrawTextW(dc, wide.as_ptr(), -1, &mut r, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
 }
 

@@ -2,7 +2,7 @@ use super::*;
 
 unsafe fn label(dc:HDC,mut r:RECT,font:HFONT,value:&str,color:u32,align:u32) {
     let old=SelectObject(dc,font);
-    SetTextColor(dc,color);
+    SetTextColor(dc,winrust_common::style::ink_at(dc,r,align,color));
     SetBkMode(dc,TRANSPARENT as i32);
     let mut b=w(value);
     DrawTextW(dc,b.as_mut_ptr(),-1,&mut r,align|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);

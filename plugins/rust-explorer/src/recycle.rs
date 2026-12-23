@@ -803,7 +803,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         WM_CTLCOLOREDIT => {
             let dc = wp as HDC;
-            SetTextColor(dc, ui::pal().text);
+            SetTextColor(dc, winrust_common::style::ink(ui::pal().text, ui::pill()));
             SetBkColor(dc, ui::pill());
             if EDIT_BRUSH.get() == 0 { EDIT_BRUSH.set(CreateSolidBrush(ui::pill()) as isize); }
             EDIT_BRUSH.get()

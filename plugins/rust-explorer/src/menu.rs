@@ -394,11 +394,11 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
     let mut bounds = RECT { left: r.left + sc(44), right: r.right - sc(30), ..r };
     if !shortcut.is_empty() {
         let mut sr = bounds;
-        SetTextColor(dc, pal().dim);
+        SetTextColor(dc, winrust_common::style::ink_at(dc, sr, DT_RIGHT, pal().dim));
         DrawTextW(dc, shortcut.as_ptr(), shortcut.len() as i32, &mut sr, DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
         bounds.right -= label_width(dc, shortcut) + sc(12);
     }
-    SetTextColor(dc, if e.off { ink } else if disabled { pal().dim } else { pal().text });
+    SetTextColor(dc, winrust_common::style::ink_at(dc, bounds, 0, if e.off { ink } else if disabled { pal().dim } else { pal().text }));
     let prefix = if !e.shell { DT_NOPREFIX } else if di.itemState & ODS_NOACCEL != 0 { DT_HIDEPREFIX } else { 0 };
     DrawTextW(dc, label.as_ptr(), label.len() as i32, &mut bounds, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | prefix);
     SelectObject(dc, old);

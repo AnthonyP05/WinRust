@@ -465,7 +465,7 @@ unsafe extern "system" fn dlg_proc(hw: HWND, msg: u32, wp: usize, lp: isize) -> 
         WM_PAINT => { dlg_paint(hw); 0 },
         WM_ERASEBKGND => 1,
         WM_CTLCOLOREDIT => {
-            SetTextColor(wp as HDC, ui::pal().text);
+            SetTextColor(wp as HDC, winrust_common::style::ink(ui::pal().text, ui::pill()));
             SetBkColor(wp as HDC, ui::pill());
             DLG.with_borrow(|d| d.as_ref().map_or(0, |d| d.brush as LRESULT))
         }
