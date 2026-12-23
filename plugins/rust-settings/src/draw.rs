@@ -125,7 +125,7 @@ pub(super) unsafe fn frame(hwnd: HWND) {
     let set = |attr: u32, v: u32| unsafe { windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(hwnd, attr, &v as *const u32 as _, 4) };
     set(20, !winrust_common::style::style().light() as u32); // dark caption buttons, except on the light style
     set(35, t.side); // caption colour: one surface with the sidebar
-    set(36, t.fg); // caption text
+    set(36, winrust_common::style::ink(t.fg, t.side)); // caption text
     set(34, t.sep); // border
     set(33, if t.square { 1 } else { 2 }); // corners: square / round
 }
