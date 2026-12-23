@@ -566,24 +566,32 @@ pub fn clip_text(h: *mut c_void, text: &str) -> Result<()> {
 struct Pidls(Vec<*mut ITEMIDLIST>);
 impl Drop for Pidls { fn drop(&mut self) { for p in &self.0 { unsafe { CoTaskMemFree(Some(*p as *const c_void)) }; } } }
 
-/// Shell menus, clipboard and drag data all use the same item binding.
-fn ui<T: Interface>(h: HWND, paths: &[PathBuf]) -> Result<T> {
-    selection_ui(h, paths, super::desk())
+/// The ids of files that lie in one folder, asked of that folder: the way from the top for each file is what takes the time
+/// (500 files: 14 ms against 1,100).
+unsafe fn ids_in(dir: &Path, paths: &[PathBuf], keep: &mut Pidls) -> Result<IShellFolder> {
+    unsafe {
+        let folder: IShellFolder = item(&dir.to_path_buf())?.BindToHandler(None, &BHID_SFObject)?;
+        for p in paths {
+            let mut name: Vec<u16> = p.file_name().ok_or(E_INVALIDARG)?.encode_wide().chain([0]).collect();
+            let mut pidl = std::ptr::null_mut();
+            folder.ParseDisplayName(HWND::default(), None::<&IBindCtx>, PWSTR(name.as_mut_ptr()), None, &mut pidl, std::ptr::null_mut())?;
+            keep.0.push(pidl);
+        }
+        Ok(folder)
+    }
 }
 
 pub fn data_object_for(h: *mut c_void, paths: &[PathBuf]) -> Result<IDataObject> {
     ui(HWND(h), paths)
 }
 
-fn selection_ui<T: Interface>(h: HWND, paths: &[PathBuf], desktop: bool) -> Result<T> {
+/// Shell menus, clipboard and drag data all use the same item binding.
+fn ui<T: Interface>(h: HWND, paths: &[PathBuf]) -> Result<T> {
     unsafe {
         let mut abs = Pidls(vec![]);
-        for p in paths {
-            abs.0.push(SHGetIDListFromObject(&item(p)?)?);
-        }
-        if desktop && paths.windows(2).any(|p| p[0].parent() != p[1].parent()) {
-            // User and Public Desktop files have different filesystem parents. Binding a Public Desktop
-            // child ID to the first item's folder can target another file with the same name.
+        if paths.windows(2).any(|p| p[0].parent() != p[1].parent()) {
+            // User and Public Desktop files have different filesystem parents, and so have search results. Binding
+            // another folder's child ID to the first item's folder can target another file with the same name.
             // Parse each path through the Desktop folder so its PIDL is a real Desktop child on every Windows
             // build; full file-system PIDLs from another parent crashed the shell menu on Windows 11 26200 (#1042).
             let desktop_folder: IShellFolder = SHGetDesktopFolder()?;
@@ -597,15 +605,29 @@ fn selection_ui<T: Interface>(h: HWND, paths: &[PathBuf], desktop: bool) -> Resu
             }
             return desktop_folder.GetUIObjectOf(h, &ids, None);
         }
+        if let ([_, _, ..], Some(dir)) = (paths, paths[0].parent().filter(|_| !paths.iter().any(is_portable))) {
+            let mut ids = Pidls(vec![]);
+            if let Ok(folder) = ids_in(dir, paths, &mut ids) {
+                let kids: Vec<*const ITEMIDLIST> = ids.0.iter().map(|p| p.cast_const()).collect();
+                return folder.GetUIObjectOf(h, &kids, None);
+            }
+        }
+        for p in paths {
+            abs.0.push(SHGetIDListFromObject(&item(p)?)?);
+        }
         let parent: IShellFolder = SHBindToParent(abs.0[0], None)?;
         let kids: Vec<*const ITEMIDLIST> = abs.0.iter().map(|&p| ILFindLastID(p) as *const _).collect();
         parent.GetUIObjectOf(h, &kids, None)
     }
 }
 
+#[cfg(test)]
+pub fn lab_ui<T: Interface>(paths: &[PathBuf]) -> T { ui(HWND::default(), paths).unwrap() }
+
+
 const CMIC_MASK_ASYNCOK: u32 = 0x0010_0000;
 const CMIC_MASK_NOASYNC: u32 = 0x0000_0100;
-const QUERY_TIMEOUT_MS: u64 = 4_000;
+const HINT_MS: u64 = 400; // a menu that takes longer than this says so
 
 #[derive(Clone)]
 enum MenuMessages {
@@ -801,6 +823,10 @@ unsafe extern "system" fn menu_host_proc(h: windows_sys::Win32::Foundation::HWND
             super::WM_DRAWITEM | super::WM_MEASUREITEM if super::menu::message(h, m, lp) => 1,
             super::WM_INITMENUPOPUP => init_popup(wp, lp)
                 .unwrap_or_else(|| windows_sys::Win32::UI::WindowsAndMessaging::DefWindowProcW(h, m, wp, lp)),
+            super::WM_ENTERIDLE => { // the menu is drawn and waits
+                CLICKS.with_borrow_mut(|c| if let Some(g) = c { g.shown(windows_sys::Win32::System::SystemInformation::GetTickCount()); });
+                0
+            }
             super::WM_MENUCHAR if super::menu::themed_shell_active() => menu_msg(m, wp, lp).filter(|&r| r != 0)
                 .or_else(|| super::menu::menu_char(lp as _, wp as u16))
                 .unwrap_or_else(|| windows_sys::Win32::UI::WindowsAndMessaging::DefWindowProcW(h, m, wp, lp)),
@@ -808,6 +834,40 @@ unsafe extern "system" fn menu_host_proc(h: windows_sys::Win32::Foundation::HWND
                 .unwrap_or_else(|| windows_sys::Win32::UI::WindowsAndMessaging::DefWindowProcW(h, m, wp, lp)),
             _ => windows_sys::Win32::UI::WindowsAndMessaging::DefWindowProcW(h, m, wp, lp),
         }
+    }
+}
+
+thread_local! { static CLICKS: RefCell<Option<super::menu_click::Gate>> = const { RefCell::new(None) }; }
+
+/// Keeps clicks that were not meant for it from the open menu of this thread (see menu_click.rs). There only while it is open.
+struct ClickGate(Option<HHOOK>);
+impl ClickGate {
+    unsafe fn new(asked: (i32, i32), reach: i32) -> Self {
+        unsafe {
+            CLICKS.set(Some(super::menu_click::Gate::new(asked, reach, windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime())));
+            Self(SetWindowsHookExW(WH_MSGFILTER, Some(menu_filter), None, windows_sys::Win32::System::Threading::GetCurrentThreadId()).ok())
+        }
+    }
+}
+impl Drop for ClickGate {
+    fn drop(&mut self) {
+        if let Some(h) = self.0 { unsafe { let _ = UnhookWindowsHookEx(h); } }
+        CLICKS.set(None);
+    }
+}
+
+unsafe extern "system" fn menu_filter(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        if code == MSGF_MENU as i32 {
+            let m = &*(lp.0 as *const MSG);
+            let stray = CLICKS.with_borrow_mut(|c| match (c, m.message) {
+                (Some(g), super::WM_LBUTTONDOWN | super::WM_LBUTTONDBLCLK | super::WM_RBUTTONDOWN | super::WM_RBUTTONDBLCLK) => g.press(m.time, (m.pt.x, m.pt.y)),
+                (Some(g), super::WM_LBUTTONUP | super::WM_RBUTTONUP) => g.release(),
+                _ => false,
+            });
+            if stray { return LRESULT(1); }
+        }
+        CallNextHookEx(None, code, wp, lp)
     }
 }
 
@@ -873,43 +933,93 @@ unsafe fn show_inline(hwnd: HWND, paths: &[PathBuf], extra: &[(u32, &str)], pt: 
     }
 }
 
-fn wait_menu_event(done_ev: windows_sys::Win32::Foundation::HANDLE, ready: &std::sync::atomic::AtomicBool, cancelled: &std::sync::atomic::AtomicBool, timeout_ms: u64) -> bool {
-    use std::sync::atomic::Ordering::Relaxed;
-    use windows_sys::Win32::UI::WindowsAndMessaging::*;
-    let started = std::time::Instant::now();
-    loop {
-        let is_ready = ready.load(Relaxed);
-        let wait_ms = if is_ready {
-            100u32
-        } else {
-            let elapsed = started.elapsed().as_millis() as u64;
-            if elapsed >= timeout_ms {
-                cancelled.store(true, Relaxed);
-                return false;
-            }
-            (timeout_ms - elapsed).min(50) as u32
-        };
-        let r = unsafe { MsgWaitForMultipleObjects(1, &done_ev, 0, wait_ms, QS_PAINT | QS_TIMER | QS_POSTMESSAGE | QS_SENDMESSAGE | QS_KEY) };
-        if r == 0 { return true; } // WAIT_OBJECT_0: worker finished
-        unsafe {
-            let mut msg: MSG = std::mem::zeroed();
-            // Keep the main window painting and responsive to DWM/SendMessage while QueryContextMenu runs off-thread.
-            while PeekMessageW(&mut msg, std::ptr::null_mut(), WM_PAINT, WM_PAINT, PM_REMOVE) != 0 { DispatchMessageW(&msg); }
-            while PeekMessageW(&mut msg, std::ptr::null_mut(), WM_TIMER, WM_TIMER, PM_REMOVE) != 0 { DispatchMessageW(&msg); }
-            winrust_common::pace::pump();
-            while PeekMessageW(&mut msg, std::ptr::null_mut(), WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE) != 0 {
-                if msg.wParam == 0x1B && !ready.load(Relaxed) {
-                    cancelled.store(true, Relaxed);
-                    return false;
-                }
-            }
-            let _ = PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
-        }
+/// How far the long menu is. Its thread and the window agree through this, so that a menu nobody waits for never comes up.
+struct Stage { at: std::sync::atomic::AtomicU8, host: std::sync::atomic::AtomicIsize }
+const LOADING: u8 = 0;
+const SHOWN: u8 = 1;
+const GIVEN_UP: u8 = 2;
+
+impl Stage {
+    const fn new() -> Self { Self { at: std::sync::atomic::AtomicU8::new(LOADING), host: std::sync::atomic::AtomicIsize::new(0) } }
+    fn loading(&self) -> bool { self.at.load(std::sync::atomic::Ordering::Acquire) == LOADING }
+    /// From LOADING to `to`; false: the other side was first.
+    fn leave(&self, to: u8) -> bool {
+        use std::sync::atomic::Ordering::{AcqRel, Acquire};
+        self.at.compare_exchange(LOADING, to, AcqRel, Acquire).is_ok()
     }
 }
 
+/// Waits for the menu thread the way an open menu does: the window goes on painting and gets all its messages, only the mouse and
+/// the keyboard are ours. However long the add-ons take, the menu comes when it is ready. Esc or a click gives it up, and that click
+/// then does in the window what it always does; one more click on the spot of the first (`asked`) is only impatience.
+/// false = given up. Sleeps until something happens.
+unsafe fn wait_for_menu(h: *mut c_void, done: windows_sys::Win32::Foundation::HANDLE, stage: &Stage, asked: (i32, i32), reach: i32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    const ONLY_OTHERS: u32 = QS_PAINT | QS_TIMER | QS_POSTMESSAGE | QS_SENDMESSAGE;
+    let started = std::time::Instant::now();
+    let (mut hint, mut leaving, mut quit) = (false, false, None);
+    let busy = || if stage.loading() { unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_APPSTARTING)); } };
+    let finished = loop {
+        busy();
+        if hint && !stage.loading() { unsafe { super::ui::hide_hint(); } hint = false; }
+        let wait_ms = if hint || !stage.loading() { u32::MAX } else { HINT_MS.saturating_sub(started.elapsed().as_millis() as u64) as u32 };
+        match unsafe { MsgWaitForMultipleObjects(1, &done, 0, wait_ms, if leaving { ONLY_OTHERS } else { QS_ALLINPUT }) } {
+            0 => break true, // WAIT_OBJECT_0: the menu thread has an answer
+            0x102 => { // WAIT_TIMEOUT
+                if stage.loading() { hint = true; unsafe { super::ui::pointer_hint(h as _, loading_text()); } }
+                continue;
+            }
+            _ => {}
+        }
+        let gave_up = loop {
+            unsafe {
+                let mut m: MSG = std::mem::zeroed();
+                let only = if leaving { PM_QS_PAINT | PM_QS_POSTMESSAGE | PM_QS_SENDMESSAGE } else { 0 };
+                if PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, PM_NOREMOVE | only) == 0 { break false; }
+                let press = matches!(m.message, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONDBLCLK
+                    | WM_XBUTTONDOWN | WM_XBUTTONDBLCLK | WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK | WM_NCRBUTTONDOWN | WM_NCRBUTTONDBLCLK);
+                let impatient = press && stage.loading() && super::menu_click::same_spot(asked, (m.pt.x, m.pt.y), reach);
+                if press && !impatient {
+                    if stage.leave(GIVEN_UP) { break true; } // the click stays in the queue for the window
+                    // The menu is open: a click beside it closes it, then the window gets the click.
+                    leaving = true;
+                    PostMessageW(stage.host.load(std::sync::atomic::Ordering::Relaxed) as _, WM_CANCELMODE, 0, 0);
+                    continue;
+                }
+                if PeekMessageW(&mut m, std::ptr::null_mut(), m.message, m.message, PM_REMOVE | only) == 0 { continue; }
+                match m.message {
+                    WM_QUIT => {
+                        quit = Some(m.wParam as i32);
+                        if stage.leave(GIVEN_UP) { break true; }
+                        leaving = true;
+                        PostMessageW(stage.host.load(std::sync::atomic::Ordering::Relaxed) as _, WM_CANCELMODE, 0, 0);
+                    }
+                    WM_KEYDOWN if m.wParam == 0x1B => if stage.leave(GIVEN_UP) { break true; },
+                    WM_KEYFIRST..=WM_KEYLAST => {}
+                    WM_MOUSEFIRST..=WM_MOUSELAST | WM_NCMOUSEMOVE..=WM_NCXBUTTONDBLCLK => {
+                        busy();
+                        if hint { super::ui::pointer_hint(h as _, loading_text()); }
+                    }
+                    _ => { DispatchMessageW(&m); }
+                }
+            }
+        };
+        if gave_up { break false; }
+    };
+    unsafe {
+        if hint { super::ui::hide_hint(); }
+        SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_ARROW));
+        if let Some(code) = quit { PostQuitMessage(code); }
+    }
+    finished
+}
+
+fn loading_text() -> &'static str {
+    winrust_common::t!("Загрузка меню Windows… Esc — отмена", "Loading the Windows menu… Esc cancels", ja: "Windows のメニューを読み込んでいます… Esc でキャンセル", pt: "Carregando o menu do Windows… Esc cancela", zh: "正在加载 Windows 菜单… 按 Esc 取消", cs: "Načítá se nabídka Windows… Esc zruší", es: "Cargando el menú de Windows… Esc cancela", de: "Das Windows-Menü wird geladen … Esc bricht ab", fr: "Chargement du menu Windows… Échap annule", tr: "Windows menüsü yükleniyor… İptal için Esc", tw: "正在載入 Windows 功能表… 按 Esc 取消", ko: "Windows 메뉴를 불러오는 중… Esc를 누르면 취소")
+}
+
 pub fn show(h: *mut c_void, paths: &[PathBuf], extra: &[(u32, &str)], at: Option<windows_sys::Win32::Foundation::POINT>, undoable: bool) -> Result<MenuChoice> {
-    use std::sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}, mpsc};
+    use std::sync::{Arc, atomic::Ordering::Relaxed, mpsc};
     use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent};
     if SHELL_MENU_BUSY.swap(true, Relaxed) { return Ok(MenuChoice::Dismissed); }
     struct BusyGuard;
@@ -946,9 +1056,12 @@ pub fn show(h: *mut c_void, paths: &[PathBuf], extra: &[(u32, &str)], at: Option
         let dpi = (super::ui::sc(96) as u32).max(96);
         let paths_owned = paths.to_vec();
         let extra_owned: Vec<(u32, String)> = extra.iter().map(|&(id, s)| (id, s.to_string())).collect();
-        let ready = Arc::new(AtomicBool::new(false));
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let (ready_w, cancel_w) = (Arc::clone(&ready), Arc::clone(&cancelled));
+        let stage = Arc::new(Stage::new());
+        let stage_w = Arc::clone(&stage);
+        let mut cursor = POINT::default();
+        let _ = GetCursorPos(&mut cursor);
+        let (asked, reach) = ((cursor.x, cursor.y), super::ui::sc(12));
+        let asked_front = GetForegroundWindow().0 as isize;
         let (tx, rx) = mpsc::channel::<Result<MenuChoice>>();
 
         let spawned = std::thread::Builder::new().name("rx-shell-menu".into()).spawn(move || {
@@ -982,7 +1095,7 @@ pub fn show(h: *mut c_void, paths: &[PathBuf], extra: &[(u32, &str)], at: Option
             };
 
             let built = (|| -> Result<(IContextMenu, super::menu::Popup, HMENU)> {
-                let cm: IContextMenu = selection_ui(host, &paths_owned, desktop)?;
+                let cm: IContextMenu = ui(host, &paths_owned)?;
                 let menu = CreatePopupMenu()?;
                 let popup = super::menu::Popup::new(menu.0);
                 cm.QueryContextMenu(menu, 0, 1, 0x7FFF, if shift { CMF_NORMAL | CMF_EXTENDEDVERBS } else { CMF_NORMAL }).ok()?;
@@ -993,7 +1106,7 @@ pub fn show(h: *mut c_void, paths: &[PathBuf], extra: &[(u32, &str)], at: Option
                 Ok(v) => v,
                 Err(e) => { signal(Err(e)); return; }
             };
-            if cancel_w.load(Relaxed) { return; }
+            if !stage_w.loading() { return; }
 
             if !extra_owned.is_empty() {
                 let _ = InsertMenuW(menu, 0, MF_BYPOSITION | MF_SEPARATOR, 0, PCWSTR::null());
@@ -1008,9 +1121,21 @@ pub fn show(h: *mut c_void, paths: &[PathBuf], extra: &[(u32, &str)], at: Option
             let msg = if super::menu::themed_shell_active() { cm.cast::<IContextMenu3>().ok().map(MenuMessages::Themed) } else { None };
             let _guard = MenuMessagesGuard::set(msg.or_else(|| cm.cast::<IContextMenu2>().ok().map(MenuMessages::Native)));
 
-            ready_w.store(true, Relaxed);
+            // somebody who went on to another program meanwhile gets no menu on top of it
+            let front = GetForegroundWindow();
+            let elsewhere = front.0 as isize != asked_front && {
+                let mut pid = 0;
+                GetWindowThreadProcessId(front, Some(&mut pid));
+                pid != 0 && pid != std::process::id()
+            };
+            if elsewhere { signal(Ok(MenuChoice::Dismissed)); return; }
+            stage_w.host.store(host_raw as isize, Relaxed);
+            if !stage_w.leave(SHOWN) { return; }
+            let _ = PostMessageW(Some(HWND(main_raw as *mut c_void)), WM_NULL, WPARAM(0), LPARAM(0)); // the wait is over: no more hint
+            let clicks = ClickGate::new(asked, reach);
             let _ = SetForegroundWindow(host);
             let id = TrackPopupMenuEx(menu, TPM_RETURNCMD.0 | TPM_RIGHTBUTTON.0, pt.x, pt.y, host, None).0;
+            drop(clicks);
             put_back(None);
             let _ = PostMessageW(Some(host), WM_NULL, WPARAM(0), LPARAM(0));
             drop(_guard);
@@ -1056,8 +1181,7 @@ pub fn show(h: *mut c_void, paths: &[PathBuf], extra: &[(u32, &str)], at: Option
         if spawned.is_err() {
             return show_inline(hwnd, paths, extra, pt, shift, themed, undoable);
         }
-        let finished = wait_menu_event(ev.raw(), &ready, &cancelled, QUERY_TIMEOUT_MS);
-        if !finished { return Err(E_ABORT.into()); }
+        if !wait_for_menu(h, ev.raw(), &stage, asked, reach) { return Ok(MenuChoice::Dismissed); }
         rx.recv().unwrap_or(Ok(MenuChoice::Dismissed))
     }
 }
@@ -1074,9 +1198,9 @@ fn mixed_desktop_selection_keeps_same_named_files_distinct() {
         fs::write(path, b"desktop selection fixture").unwrap();
     }
     unsafe {
-        let data: IDataObject = selection_ui(HWND::default(), &paths, true).unwrap();
+        let data: IDataObject = ui(HWND::default(), &paths).unwrap();
         let selected = hdrop_paths(&data).unwrap();
-        let cm: IContextMenu = selection_ui(HWND::default(), &paths, true).unwrap();
+        let cm: IContextMenu = ui(HWND::default(), &paths).unwrap();
         let menu = CreatePopupMenu().unwrap();
         let loaded = cm.QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_NORMAL);
         let menu_items = GetMenuItemCount(Some(menu));
@@ -1123,7 +1247,6 @@ pub fn menu_dump(paths: &[PathBuf]) -> Vec<String> {
 #[cfg(test)]
 mod menu_hang_tests {
     use super::*;
-    use std::sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}};
 
     #[test]
     fn plain_command_filter_skips_submenus_separators_and_owner_draw() {
@@ -1190,14 +1313,26 @@ mod menu_hang_tests {
         }
     }
 
+    /// The wait goes on for as long as the add-ons take, and ends with their answer.
     #[test]
-    fn wait_menu_event_times_out_and_cancels_hanging_query() {
+    fn a_slow_menu_is_waited_for() {
         unsafe {
             let ev = windows_sys::Win32::System::Threading::CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
-            let ready = Arc::new(AtomicBool::new(false));
-            let cancelled = Arc::new(AtomicBool::new(false));
-            assert!(!wait_menu_event(ev, &ready, &cancelled, 60));
-            assert!(cancelled.load(Relaxed));
+            let raw = ev as usize;
+            std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(150)); windows_sys::Win32::System::Threading::SetEvent(raw as _); });
+            assert!(wait_for_menu(std::ptr::null_mut(), ev, &Stage::new(), (0, 0), 0));
+            windows_sys::Win32::Foundation::CloseHandle(ev);
+        }
+    }
+
+    #[test]
+    fn esc_gives_the_menu_up_and_it_never_comes_up_afterwards() {
+        unsafe {
+            let ev = windows_sys::Win32::System::Threading::CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
+            let stage = Stage::new();
+            let _ = PostThreadMessageW(windows_sys::Win32::System::Threading::GetCurrentThreadId(), WM_KEYDOWN, WPARAM(0x1B), LPARAM(0));
+            assert!(!wait_for_menu(std::ptr::null_mut(), ev, &stage, (0, 0), 0));
+            assert!(!stage.leave(SHOWN));
             windows_sys::Win32::Foundation::CloseHandle(ev);
         }
     }

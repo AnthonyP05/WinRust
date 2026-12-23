@@ -51,6 +51,9 @@ mod listing;
 mod actions;
 mod undo; // Ctrl+Z / Ctrl+Y: undo and redo file operations made through this window
 mod menus;
+mod menu_click; // which clicks are no pick in Windows' long menu (pure, tested)
+#[cfg(test)]
+mod menu_lab;
 mod openwith; // "Open with…": Windows' picker, else our own list of the file type's programs (#667)
 mod appchooser; // the "Choose an app" window of "Open with…": every app that can open the file, a search field, "Browse…" last
 mod drop_effect;

@@ -19,6 +19,8 @@ The file manager, Recycle Bin and desktop. `main.rs` holds types, shared state, 
 | `jobs.rs` | Background file jobs, faster than the shell's: copying (several files at once on SSDs, unbuffered I/O for big |
 | `listing.rs` | reading a folder into rows, sorting and grouping them. |
 | `menu.rs` | WinRust menu drawing on top of native, keyboard-accessible popup menus. Desktop item menus reuse it without re |
+| `menu_click.rs` | which clicks are no pick in Windows' long menu: a second impatient click on "Show more options" (pure, tested). |
+| `menu_lab.rs` | by-hand measurements of the long menu: how long it takes, and each add-on alone (ignored tests). |
 | `menus.rs` | the context menus and "open terminal here". |
 | `navigate.rs` | going to folders, the address bar, tabs and drive names. |
 | `openwith.rs` | "Open with…" (#667): Windows' picker when Explorer is the shell, else our own list of the file type's programs (IAssocHandler) and "Choose another app…". |

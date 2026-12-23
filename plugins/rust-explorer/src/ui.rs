@@ -2334,6 +2334,19 @@ unsafe fn show_drag_hint(hwnd: HWND, x: i32, y: i32, text: &str) {
     SetWindowPos(tw, HWND_TOPMOST, px, py, t_w, t_h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
+/// A hint at the pointer, for something that takes a moment.
+pub unsafe fn pointer_hint(h: HWND, text: &str) {
+    let mut p = POINT::default();
+    GetCursorPos(&mut p);
+    ScreenToClient(h, &mut p);
+    show_drag_hint(h, p.x, p.y, text);
+}
+
+pub unsafe fn hide_hint() {
+    let tw = TIPWND.get() as HWND;
+    if !tw.is_null() { ShowWindow(tw, SW_HIDE); }
+}
+
 /// Hides the toolbar tooltip now (the window went inactive while the pointer still rested on a button).
 pub unsafe fn dismiss_tip() {
     let tab = ST.with(|c| c.try_borrow().map_or(ptr::null_mut(), |s| s.tab));

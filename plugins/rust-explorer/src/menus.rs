@@ -311,7 +311,8 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
             jobs::zip(h as isize, paths.to_vec(), dest);
         }
         Ok(sh::MenuChoice::Custom(MENU_EXTRACT)) => _ = jobs::extract(h as isize, paths.to_vec(), dir.to_path_buf()),
-        Ok(sh::MenuChoice::Dismissed) | Err(_) if desk() => {} // keep the desktop selection when no command ran
+        Ok(sh::MenuChoice::Dismissed) => {} // no command ran: the folder and its selection stay
+        Err(e) if paths.iter().all(|p| sh::is_portable(p) || p.symlink_metadata().is_ok()) => warn(h, &tf!("Не удалось показать меню Windows: {}", "Couldn't show the Windows menu: {}", ja: "Windows のメニューを表示できませんでした: {}", pt: "Não foi possível mostrar o menu do Windows: {}", zh: "无法显示 Windows 菜单：{}", cs: "Nabídku Windows se nepodařilo zobrazit: {}", es: "No se pudo mostrar el menú de Windows: {}", de: "Das Windows-Menü konnte nicht angezeigt werden: {}", fr: "Impossible d’afficher le menu Windows : {}", tr: "Windows menüsü gösterilemedi: {}", tw: "無法顯示 Windows 功能表：{}", ko: "Windows 메뉴를 표시할 수 없습니다: {}", e.message())),
         _ => reload(h),
     }
 }
@@ -406,6 +407,7 @@ pub(super) fn nav_menu(h: HWND, path: PathBuf, pinned_row: bool, row: usize, at:
         Ok(sh::MenuChoice::Custom(MENU_TERM)) => open_term(h, &path),
         Ok(sh::MenuChoice::Custom(MENU_CMD)) => open_cmd(&path),
         Ok(sh::MenuChoice::Custom(MENU_PROPERTIES)) => properties(&path),
+        Ok(sh::MenuChoice::Dismissed) => {}
         Ok(_) => ui::nav_refresh(), // e.g. a drive was ejected
         Err(_) if pinned_row => unsafe {
             // The Shell may not have a menu for a disconnected folder. Its shortcut can still be removed.
