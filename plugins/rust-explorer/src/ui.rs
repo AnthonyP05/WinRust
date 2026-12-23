@@ -2758,7 +2758,15 @@ struct Drive { root: String, title: String, kind: &'static str, cap: Option<(u64
 
 thread_local! { static DRIVES: RefCell<Vec<Drive>> = const { RefCell::new(Vec::new()) }; }
 
-fn drive_inventory() -> Vec<Drive> {
+fn drive_inventory() -> Vec<Drive> { drives_of(&[2, 3, 4, 5, 6]) }
+
+/// (root, title, icon) of the drives Windows lists in "Send to": removable ones, discs and network drives, but no empty card readers.
+pub(crate) fn drives_to_send_to() -> Vec<(String, String, i32)> {
+    drives_of(&[2, 4, 5]).into_iter().filter(|d| d.cap.is_some() || d.icon != SIID_DRIVEREMOVE).map(|d| (d.root, d.title, d.sys)).collect()
+}
+
+/// The drives of these types (GetDriveType). Others are not even looked at: that can wake a sleeping disk.
+fn drives_of(types: &[u32]) -> Vec<Drive> {
     use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
     let mut drives = Vec::new();
     unsafe {
@@ -2768,7 +2776,9 @@ fn drive_inventory() -> Vec<Drive> {
             let letter = (b'A' + i as u8) as char;
             let root = format!("{letter}:\\");
             let path = w(&root);
-            let (kind, icon) = match GetDriveTypeW(path.as_ptr()) {
+            let ty = GetDriveTypeW(path.as_ptr());
+            if !types.contains(&ty) { continue; }
+            let (kind, icon) = match ty {
                 2 => (t!("Съёмный диск", "Removable drive", ja: "リムーバブル ドライブ", pt: "Unidade removível", zh: "可移动驱动器", tw: "卸除式磁碟機"), SIID_DRIVEREMOVE),
                 3 => (t!("Локальный диск", "Local disk", ja: "ローカル ディスク", pt: "Disco local", zh: "本地磁盘", es: "Disco local", de: "Lokaler Datenträger", fr: "Disque local", tr: "Yerel disk", tw: "本機磁碟"), SIID_DRIVEFIXED),
                 4 => (t!("Сетевой диск", "Network drive", ja: "ネットワーク ドライブ", pt: "Unidade de rede", zh: "网络驱动器", tw: "網路磁碟機"), SIID_DRIVENET),

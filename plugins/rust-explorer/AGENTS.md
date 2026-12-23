@@ -30,6 +30,7 @@ The file manager, Recycle Bin and desktop. `main.rs` holds types, shared state, 
 | `preview.rs` | A bigger picture next to the pointer while it rests on a picture or a video (#139), like QTTabBar. shortcut: a |
 | `recycle.rs` | rust-explorer --bin: the Recycle Bin window. It reads the bin itself ($Recycle.Bin\<user SID>\$I* on every loc |
 | `rowicons.rs` | the icons of the file list: the general icon at once, a file's own read by a background thread. |
+| `sendto.rs` | "Send to" of the short menu: the SendTo folder and the removable drives, read when the submenu opens. An entry runs by a drop on it (`sh::send_to`). |
 | `shellwin.rs` | Makes the file manager findable as a shell window, so `SHOpenFolderAndSelectItems` ("Show in folder" in browse |
 | `startup.rs` | the command line and handing a folder to an open window. |
 | `ui.rs` | the look of the window: tabs, toolbar, address pill, status line, the themed file list |

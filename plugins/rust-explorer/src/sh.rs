@@ -11,10 +11,13 @@ pub enum Op { Copy, Move, Delete, Erase } // Delete: into the bin. Erase: for go
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome { Done, Cancelled, Failed(String) }
 
+fn cancelled(code: HRESULT) -> bool {
+    matches!(code, COPYENGINE_E_USER_CANCELLED | COPYENGINE_E_CANCELLED | E_ABORT) || code == ERROR_CANCELLED.to_hresult()
+}
+
 unsafe fn finish(fo: &IFileOperation, r: Result<()>) -> Outcome {
     match r {
-        Err(e) if matches!(e.code(), COPYENGINE_E_USER_CANCELLED | COPYENGINE_E_CANCELLED | E_ABORT)
-            || e.code() == ERROR_CANCELLED.to_hresult() => Outcome::Cancelled,
+        Err(e) if cancelled(e.code()) => Outcome::Cancelled,
         Err(e) => Outcome::Failed(e.message()),
         Ok(()) => match unsafe { fo.GetAnyOperationsAborted() } {
             Ok(aborted) if aborted.as_bool() => Outcome::Cancelled,
@@ -1659,6 +1662,58 @@ impl IDropTarget_Impl for DropT_Impl {
         }
         unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), super::WM_APP, WPARAM(0), LPARAM(0)); }
         Ok(())
+    }
+}
+
+/// Drops `paths` on an entry of "Send to", as Windows does: a folder gets a copy, also on the same drive (where a plain drop moves),
+/// a program is started with them, "Desktop (create shortcut)" and "Mail recipient" do their own thing. On a thread of its own, the
+/// window stays usable during a long copy.
+pub fn send_to(h: *mut c_void, target: PathBuf, paths: Vec<PathBuf>) {
+    let main = h as isize;
+    let _ = std::thread::Builder::new().name("rx-send-to".into()).spawn(move || unsafe {
+        let ole = OleInitialize(None).is_ok();
+        // the Shell may go on working after the drop: it holds this reference meanwhile and needs the thread alive
+        let mut busy = 0i32;
+        let mut own: Option<windows::core::IUnknown> = None;
+        let _ = SHCreateThreadRef(&mut busy, &mut own);
+        let _ = SHSetThreadRef(own.as_ref());
+        let before = top_windows();
+        let sent = drop_on(HWND(main as *mut c_void), &target, &paths);
+        if sent.is_ok() { keep_on_screen(before); }
+        let _ = SHSetThreadRef(None);
+        drop(own);
+        while std::ptr::read_volatile(&busy) > 0 {
+            let mut m = MSG::default();
+            if !GetMessageW(&mut m, None, 0, 0).as_bool() { break; }
+            DispatchMessageW(&m);
+        }
+        let main = HWND(main as *mut c_void);
+        let _ = PostMessageW(Some(main), super::WM_APP, WPARAM(0), LPARAM(0));
+        if let Err(e) = sent {
+            if !cancelled(e.code()) { super::warn(main.0, &send_error(&e.message())); }
+        }
+        if ole { OleUninitialize(); }
+    });
+}
+
+fn send_error(why: &str) -> String {
+    winrust_common::tf!("Не удалось отправить: {}", "Couldn't send: {}", ja: "送れませんでした: {}", pt: "Não foi possível enviar: {}", zh: "无法发送：{}", cs: "Nepodařilo se odeslat: {}", es: "No se pudo enviar: {}", de: "Senden fehlgeschlagen: {}", fr: "Impossible d’envoyer : {}", tr: "Gönderilemedi: {}", tw: "無法傳送：{}", ko: "보낼 수 없습니다: {}", why)
+}
+
+unsafe fn drop_on(h: HWND, target: &PathBuf, paths: &[PathBuf]) -> Result<()> {
+    unsafe {
+        let data: IDataObject = ui(h, paths)?;
+        let to: IDropTarget = ui(h, std::slice::from_ref(target))?;
+        let offer = DROPEFFECT_COPY | DROPEFFECT_LINK;
+        let left = MODIFIERKEYS_FLAGS(1); // MK_LBUTTON: without it a folder takes the drop for one of the right button and asks with a menu
+        let mut eff = offer;
+        to.DragEnter(&data, left, POINTL::default(), &mut eff)?;
+        if eff == DROPEFFECT_NONE {
+            let _ = to.DragLeave();
+            return Err(ERROR_NOT_SUPPORTED.to_hresult().into());
+        }
+        eff = offer;
+        to.Drop(&data, left, POINTL::default(), &mut eff)
     }
 }
 

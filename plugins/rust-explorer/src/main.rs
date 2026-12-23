@@ -65,6 +65,7 @@ mod finding;
 mod edits;
 mod clipcue; // the cue on files waiting on the clipboard: cut = dimmed icon, copy = outline (#681)
 mod share;
+mod sendto; // "Send to" of the short menu: the SendTo folder and the removable drives
 mod thumbq; // which picture is made next: the rows on screen first
 mod viewmode;
 use places::*;
@@ -484,6 +485,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 0
             }
             WM_DRAWITEM | WM_MEASUREITEM if menu::message(h, m, lp) => 1,
+            WM_INITMENUPOPUP if sendto::opening(wp as HMENU) => 0,
             WM_INITMENUPOPUP => sh::init_popup(wp, lp).unwrap_or_else(|| DefWindowProcW(h, m, wp, lp)),
             WM_MENUCHAR if menu::themed_shell_active() => sh::menu_msg(m, wp, lp).filter(|&r| r != 0)
                 .or_else(|| menu::menu_char(lp as HMENU, wp as u16))
