@@ -210,7 +210,7 @@ pub(super) unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
             TrackMouseEvent(&mut tme);
             let hover_changed = SW_HOVER.replace(hit) != hit;
             // Even when hovering does not pick a window, show which card can be closed.
-            let selection_changed = opt(Opt::NoAltHover) == 0 && mouse == Mouse::Picks && hit.is_some_and(|k|
+            let selection_changed = opt(Opt::AltHover) != 0 && mouse == Mouse::Picks && hit.is_some_and(|k|
                 SW.with_borrow_mut(|(_, i)| std::mem::replace(i, k)) != k);
             // the close box turns red under the pointer: repaint when it enters or leaves it, not only on a new card (#862)
             thread_local!(static ON_X: Cell<bool> = const { Cell::new(false) });

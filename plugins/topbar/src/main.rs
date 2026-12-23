@@ -297,7 +297,7 @@ struct Cds {
 
 /// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
 #[derive(Clone, Copy)]
-pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoAltHover, MenuClick, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount, IslandRest, IslandQuiet, StartAll, ShotAlways, ShotNoClip, ShotNoFile, ShotFormat, ShotQuality, ShotUpload, ShotKey, GroupClick, NoDragSnap, TrayIconPx, GpuWidget, RecycleBin, BarLang, NoStartPins, NoIconContrast, Spacing, PowerOrder, MidNew, CompactStats, IslandStats, IslandSpeed, IslandDelay, IslandFullscreen, FloatDock, StartRecent, NoMenuHints, DragCancel, NavigationIconPx, RecNoSound, SecondNoStart, SecondNoPins, SecondNoTray, SecondNoClock, QuickGear, BarPower, StartPowerOff, HideTrayIcons }
+pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, AltHover, MenuClick, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount, IslandRest, IslandQuiet, StartAll, ShotAlways, ShotNoClip, ShotNoFile, ShotFormat, ShotQuality, ShotUpload, ShotKey, GroupClick, NoDragSnap, TrayIconPx, GpuWidget, RecycleBin, BarLang, NoStartPins, NoIconContrast, Spacing, PowerOrder, MidNew, CompactStats, IslandStats, IslandSpeed, IslandDelay, IslandFullscreen, FloatDock, StartRecent, NoMenuHints, DragCancel, NavigationIconPx, RecNoSound, SecondNoStart, SecondNoPins, SecondNoTray, SecondNoClock, QuickGear, BarPower, StartPowerOff, HideTrayIcons }
 pub(crate) const OPTS: [(Opt, &str); 70] = [
     (Opt::NoSearch, "topbar-no-search.txt"),
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
@@ -311,7 +311,7 @@ pub(crate) const OPTS: [(Opt, &str); 70] = [
     (Opt::NoToasts, "topbar-no-toasts.txt"),
     (Opt::CpuWidget, "topbar-widget-cpu.txt"),
     (Opt::MemWidget, "topbar-widget-memory.txt"),
-    (Opt::NoAltHover, "topbar-no-alttab-hover.txt"),
+    (Opt::AltHover, "topbar-alttab-hover.txt"), // off unless chosen: the keys choose, and the mouse by a click
     (Opt::MenuClick, "topbar-menu-click.txt"),
     (Opt::OwnMonitor, "topbar-own-monitor.txt"),
     (Opt::PrtScRegion, "topbar-prtsc-region.txt"),
@@ -1817,8 +1817,8 @@ mod tests {
             ], Vec::new()));
             ShowWindow(sw, SW_SHOWNOACTIVATE);
 
-            let opt = &opt_vals()[Opt::NoAltHover as usize];
-            let saved = opt.swap(1, Relaxed);
+            let opt = &opt_vals()[Opt::AltHover as usize];
+            let saved = opt.swap(0, Relaxed);
             let first_card = (50 << 16) | 50;
             // the mouse was `px` from where it is now, on `card`, when a key was pressed a second ago
             let rested = |px: i32, card| SW_PT.set(alt_order::Pointer::rest((cursor().0 - px, cursor().1), card, now_ms().saturating_sub(1000)));
@@ -1831,7 +1831,7 @@ mod tests {
             assert_eq!(SW.with_borrow(|(_, i)| *i), 1);
             SendMessageW(sw, WM_MOUSELEAVE, 0, 0);
             assert!(SW_HOVER.get().is_none());
-            opt.store(0, Relaxed);
+            opt.store(1, Relaxed);
             rested(200, Some(0));
             SendMessageW(sw, WM_MOUSEMOVE, 0, first_card);
             assert_eq!((SW_HOVER.get(), SW.with_borrow(|(_, i)| *i)), (Some(0), 1), "the card the mouse was on all the time is not picked");
