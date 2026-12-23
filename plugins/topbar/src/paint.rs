@@ -352,7 +352,7 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     text(dc, vg, cell(y1, sc(SYS_VOL)), if muted { BAD } else { pal().text }, DT_CENTER);
     let (pct, ac) = BAT.get();
     if pct >= 0 {
-        let col = if ac { GOOD } else if pct <= 15 { BAD } else { pal().text };
+        let col = if ac { GOOD } else if pct <= 15 { BAD } else { winrust_common::style::ink(pal().text, pal().bg) };
         let (bw, bh) = (icon_sc(SYS_BAT_W), icon_sc(11));
         let (bx, by) = (cx - bw / 2 - sc(1), y1 + sc(SYS_VOL));
         fill(dc, RECT { left: bx, top: by, right: bx + bw, bottom: by + bh }, col, sc(4));
@@ -868,7 +868,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     let (pct, ac) = BAT.get();
     if pct >= 0 {
         let x = xv + sc(SYS_VOL);
-        let col = if ac { GOOD } else if pct <= 15 { BAD } else { pal().text };
+        let col = if ac { GOOD } else if pct <= 15 { BAD } else { winrust_common::style::ink(pal().text, pal().bg) };
         let (bw, bh) = (icon_sc(SYS_BAT_W), icon_sc(11));
         let by = mid - bh / 2;
         fill(dc, RECT { left: x, top: by, right: x + bw, bottom: by + bh }, col, sc(4)); // outline

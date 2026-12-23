@@ -396,7 +396,7 @@ unsafe fn draw_pill(dc: HDC, c: RECT, pill: Pill, time: i64, saving: bool) {
     let f = font(pill.dpi);
     let of = SelectObject(dc, f);
     SetBkMode(dc, TRANSPARENT as i32);
-    SetTextColor(dc, p.text);
+    SetTextColor(dc, winrust_common::style::ink(p.text, p.bg));
     let one = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
     if saving || time == 0 {
         let s = if !saving { t!("Запуск…", "Starting…", ja: "開始中…", pt: "Iniciando…", zh: "正在启动…", cs: "Spouštění…", es: "Iniciando…", de: "Startet…", fr: "Démarrage…", tr: "Başlatılıyor…", tw: "正在啟動…", ko: "시작 중…") } else { t!("Сохранение…", "Saving…", ja: "保存中…", pt: "Salvando…", zh: "正在保存…", cs: "Ukládání…", es: "Guardando…", de: "Wird gespeichert…", fr: "Enregistrement…", tr: "Kaydediliyor…", tw: "正在儲存…", ko: "저장 중…") };

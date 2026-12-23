@@ -90,10 +90,11 @@ pub(super) unsafe fn draw(dc: HDC, x: i32, y: i32, icon: HICON, size: i32) {
         return;
     }
     let p = pal();
+    let text = winrust_common::style::ink(p.text, p.bg);
     let alt = ICONS.with_borrow_mut(|cache| {
-        let key = (icon as usize, size, p.bg, p.text);
+        let key = (icon as usize, size, p.bg, text);
         if cache.len() >= 512 && !cache.contains_key(&key) { cache.clear(); }
-        cache.entry(key).or_insert_with(|| variant(icon, size, p.bg, p.text)).0
+        cache.entry(key).or_insert_with(|| variant(icon, size, p.bg, text)).0
     });
     DrawIconEx(dc, x, y, if alt.is_null() { icon } else { alt }, size, size, 0, null_mut(), DI_NORMAL);
 }

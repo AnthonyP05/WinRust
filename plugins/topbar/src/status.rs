@@ -265,6 +265,7 @@ pub(crate) fn arcs_lit(q: i32) -> i32 {
 /// The Wi-Fi symbol drawn with anti-aliased arcs: `lit` of the 3 arcs in `on`, the rest in `off`, centered on (cx, cy),
 /// `s` px tall. `mark`: 0 none, 1 a cross (not connected), 2 an exclamation mark (connected, no internet).
 pub(crate) unsafe fn wifi_glyph(dc: HDC, cx: i32, cy: i32, s: i32, lit: i32, on: u32, off: u32, mark: u8) {
+    let [on, off] = [on, off].map(|c| winrust_common::style::ink_at(dc, RECT { left: cx, top: cy, right: cx + 1, bottom: cy + 1 }, 0, c));
     let mut g: *mut GpGraphics = null_mut();
     if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
         return;
@@ -317,6 +318,7 @@ pub(crate) const TF_KEY: i32 = -13;
 
 /// A chevron of half-width `s` around (cx, cy), drawn with round line ends; `deg` 0 points up, 180 down.
 pub(crate) unsafe fn chevron(dc: HDC, cx: i32, cy: i32, s: i32, deg: f32, c: u32) {
+    let c = winrust_common::style::ink_at(dc, RECT { left: cx, top: cy, right: cx + 1, bottom: cy + 1 }, 0, c);
     let mut g: *mut GpGraphics = null_mut();
     if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
         return;

@@ -379,7 +379,7 @@ unsafe fn draw_btn(dc: HDC, r: Rect, glyph: &str, label: &str, f_ico: HFONT, f_u
         draw_rrect(dc, r, c, None, (10.0 * scale).round() as i32);
     }
     SetBkMode(dc, TRANSPARENT as i32);
-    SetTextColor(dc, st.fg);
+    SetTextColor(dc, winrust_common::style::ink_at(dc, to_win_rect(r), DT_CENTER, st.fg));
     let wg = super::wide(glyph);
     if label.is_empty() {
         let old = SelectObject(dc, f_ico);
@@ -599,7 +599,7 @@ unsafe fn paint(hw: HWND) {
             if chip.intersects(paint_r) {
                 draw_rrect(hdc, chip, pal.bg, Some(pal.line), (8.0 * s.scale).round() as i32);
                 SetBkMode(hdc, TRANSPARENT as i32);
-                SetTextColor(hdc, pal.text);
+                SetTextColor(hdc, winrust_common::style::ink(pal.text, pal.bg));
                 let old_f = SelectObject(hdc, s.f_dim);
                 let txt = super::wide(&format!("{} \u{00D7} {}", r.w(), r.h()));
                 let mut tr = to_win_rect(chip);

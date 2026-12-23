@@ -1573,7 +1573,7 @@ unsafe fn frame(h: HWND) {
     let set = |attr: u32, v: u32| windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(h, attr, &v as *const u32 as _, 4);
     set(20, !style().light() as u32); // dark caption buttons, except on the light styles
     set(35, mix(p.bg, p.text, 0.03)); // caption: one surface with the section list
-    set(36, p.text);
+    set(36, winrust_common::style::ink(p.text, p.bg));
     set(34, mix(p.bg, p.text, 0.1));
     set(33, if style().square() { 1 } else { 2 });
 }
@@ -1854,9 +1854,9 @@ unsafe fn paint(h: HWND) {
         }
         if let Kind::Note = r.kind {
             SelectObject(dc, f_small);
-            SetTextColor(dc, p.dim);
             let ws = wide(&r.label);
             let mut nr = note(rc);
+            SetTextColor(dc, winrust_common::style::ink_at(dc, nr, DT_LEFT, p.dim));
             DrawTextW(dc, ws.as_ptr(), -1, &mut nr, DT_WORDBREAK | DT_NOPREFIX | DT_LEFT);
             continue;
         }
