@@ -107,7 +107,7 @@ pub fn colour(edit: HWND) {
     let mut f: CHARFORMATW = unsafe { std::mem::zeroed() };
     f.cbSize = size_of::<CHARFORMATW>() as u32;
     f.dwMask = CFM_COLOR;
-    f.crTextColor = p.text;
+    f.crTextColor = style::ink(p.text, p.bg);
     let dirty = send(edit, EM_GETMODIFY, 0, 0);
     for scope in [SCF_DEFAULT, SCF_ALL] {
         send(edit, EM_SETCHARFORMAT, scope as usize, &f as *const _ as isize);
@@ -131,12 +131,12 @@ unsafe extern "system" fn style_child(h: HWND, _: LPARAM) -> i32 {
         "syslistview32" => {
             send(h, LVM_SETBKCOLOR, 0, p.bg as isize);
             send(h, LVM_SETTEXTBKCOLOR, 0, p.bg as isize);
-            send(h, LVM_SETTEXTCOLOR, 0, p.text as isize);
+            send(h, LVM_SETTEXTCOLOR, 0, style::ink(p.text, p.bg) as isize);
             unsafe { SetWindowSubclass(h, Some(header_proc), 2, 0) };
         }
         "systreeview32" => {
             send(h, TVM_SETBKCOLOR, 0, p.bg as isize);
-            send(h, TVM_SETTEXTCOLOR, 0, p.text as isize);
+            send(h, TVM_SETTEXTCOLOR, 0, style::ink(p.text, p.bg) as isize);
         }
         _ => {}
     }
@@ -163,7 +163,7 @@ fn apply(main: HWND) {
     unsafe {
         // 20 dark title bar, 35 caption colour, 36 caption text (the last two are Windows 11 only, ignored elsewhere)
         let caption = if GetPropW(main, w("wr-strip").as_ptr()).is_null() { p.bg } else { strip() };
-        for (attr, value) in [(20, dark as u32), (35, caption), (36, p.text)] {
+        for (attr, value) in [(20, dark as u32), (35, caption), (36, style::ink(p.text, caption))] {
             DwmSetWindowAttribute(main, attr, (&value as *const u32).cast(), 4);
         }
         EnumChildWindows(main, Some(style_child), 0);
@@ -289,6 +289,29 @@ fn draw_button(c: &NMCUSTOMDRAW) -> Option<LRESULT> {
     Some(CDRF_SKIPDEFAULT as LRESULT)
 }
 
+/// Windows' light theme draws a tree's selected row in black, whatever the tree's text colour: on a dark background of the
+/// user's own it gets the colour of the other rows.
+fn light_selected(c: &mut NMTVCUSTOMDRAW) -> Option<LRESULT> {
+    let p = pal();
+    let ink = style::ink(p.text, p.bg);
+    if ink == p.text {
+        return None;
+    }
+    let mut name = [0u16; 32];
+    unsafe { GetClassNameW(c.nmcd.hdr.hwndFrom, name.as_mut_ptr(), 32) };
+    if from_w(&name) != "SysTreeView32" {
+        return None;
+    }
+    match c.nmcd.dwDrawStage {
+        CDDS_PREPAINT => Some(CDRF_NOTIFYITEMDRAW as LRESULT),
+        CDDS_ITEMPREPAINT if c.nmcd.uItemState & CDIS_SELECTED != 0 => {
+            c.clrText = ink;
+            Some(CDRF_DODEFAULT as LRESULT)
+        }
+        _ => None,
+    }
+}
+
 /// On the list view: its header reports custom draw to the list, not to the main window.
 unsafe extern "system" fn header_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
     if msg == WM_NOTIFY && unsafe { (*(lp as *const NMHDR)).code } == NM_CUSTOMDRAW {
@@ -344,7 +367,7 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM,
                 return 1;
             }
             WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
-                SetTextColor(wp as HDC, pal().text);
+                SetTextColor(wp as HDC, style::ink(pal().text, pal().bg));
                 SetBkColor(wp as HDC, pal().bg);
                 return brush() as LRESULT;
             }
@@ -358,6 +381,9 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM,
             }
             WM_NOTIFY if (*(lp as *const NMHDR)).code == NM_CUSTOMDRAW => {
                 if let Some(r) = draw_button(&*(lp as *const NMCUSTOMDRAW)) {
+                    return r;
+                }
+                if let Some(r) = light_selected(&mut *(lp as *mut NMTVCUSTOMDRAW)) {
                     return r;
                 }
             }

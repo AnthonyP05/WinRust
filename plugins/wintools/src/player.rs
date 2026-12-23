@@ -1087,7 +1087,7 @@ fn paint_main(dc: HDC, rc: RECT) {
     let back = if press_open { c.active } else if hot_open { c.hover } else { mix(c.bg, c.text, 0.03) };
     let border = if hot_open || press_open { mix(c.line, c.accent, 0.55) } else { c.line };
     g::panel(dc, g.open_btn, back, Some(border), kn(px(11)));
-    folder_icon(dc, r(g.open_btn.left + px(10), g.open_btn.top, g.open_btn.left + px(32), g.open_btn.bottom), c.text);
+    folder_icon(dc, r(g.open_btn.left + px(10), g.open_btn.top, g.open_btn.left + px(32), g.open_btn.bottom), style::ink(c.text, c.bg));
     label(dc, t!("Открыть…", "Open…", ja: "開く…", pt: "Abrir…", zh: "打开…", es: "Abrir…", de: "Öffnen…", fr: "Ouvrir…", tr: "Aç…", tw: "開啟…"), r(g.open_btn.left + px(34), g.open_btn.top, g.open_btn.right - px(8), g.open_btn.bottom), c.text, 9, 400, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     // ---- previous / next ----
@@ -1101,7 +1101,7 @@ fn paint_main(dc: HDC, rc: RECT) {
                 g::circle(dc, bx, by, (rect.right - rect.left) as f32, col);
             }
         }
-        prev_next_icon(dc, bx, by, dir, if hot == part { c.text } else { mix(c.text, c.dim, 0.25) });
+        prev_next_icon(dc, bx, by, dir, style::ink(if hot == part { c.text } else { mix(c.text, c.dim, 0.25) }, c.bg));
     }
 
     // ---- play / pause ----
@@ -1119,7 +1119,7 @@ fn paint_main(dc: HDC, rc: RECT) {
     // ---- volume ----
     let vol = volume();
     let hot_vol = hot == Part::Volume || drag == Some(Part::Volume);
-    speaker_icon(dc, g.vol_icon, if hot_vol { c.text } else { c.dim }, vol);
+    speaker_icon(dc, g.vol_icon, style::ink(if hot_vol { c.text } else { c.dim }, c.bg), vol);
     let vmid = (g.vol.top + g.vol.bottom) / 2;
     let vtrack = r(g.vol.left, vmid - line_h / 2, g.vol.right, vmid + line_h / 2);
     g::round_fill(dc, vtrack, track_col, line_h);
