@@ -643,6 +643,53 @@ pub fn menu_msg(m: u32, wp: usize, lp: isize) -> Option<isize> {
     }
 }
 
+/// WM_INITMENUPOPUP of the window that owns Windows' menu: Windows fills its submenu, then the rows WinRust has a command of
+/// its own for go out of sight. None: no menu of Windows' is open.
+pub fn init_popup(menu: usize, lp: isize) -> Option<isize> {
+    if MENU_MESSAGES.with_borrow(|c| c.is_none()) { return None; }
+    let m = HMENU(menu as *mut c_void);
+    unsafe { put_back(Some(m)); } // opened a second time: Windows finds the menu as it left it
+    let res = menu_msg(super::WM_INITMENUPOPUP, menu, lp);
+    unsafe { strip_system_zip(m); }
+    if super::menu::themed_shell_active() { unsafe { super::menu::init_shell_popup(menu as _) } }
+    res
+}
+
+/// A row of Windows' menu that is out of sight.
+struct OutRow { menu: HMENU, pos: u32, row: MENUITEMINFOW, text: Vec<u16> }
+
+thread_local! { static OUT: RefCell<Vec<OutRow>> = const { RefCell::new(Vec::new()) }; }
+
+/// Takes a row out of Windows' menu for as long as the menu is on screen. Windows' "Send to" goes by the place of the entry
+/// in its menu, not by its command: with one row missing, every entry below it ran the next one ("Desktop (create shortcut)"
+/// copied into Documents). So `put_back` comes before Windows hears of the pick.
+unsafe fn take_out(menu: HMENU, pos: u32) {
+    let mut text = vec![0u16; 512];
+    let mut row = MENUITEMINFOW {
+        cbSize: size_of::<MENUITEMINFOW>() as u32,
+        fMask: MIIM_FTYPE | MIIM_ID | MIIM_STATE | MIIM_SUBMENU | MIIM_CHECKMARKS | MIIM_DATA | MIIM_BITMAP | MIIM_STRING,
+        dwTypeData: PWSTR(text.as_mut_ptr()), cch: text.len() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        if GetMenuItemInfoW(menu, pos, true, &mut row).is_err() || RemoveMenu(menu, pos, MF_BYPOSITION).is_err() { return; }
+    }
+    OUT.with_borrow_mut(|v| v.push(OutRow { menu, pos, row, text }));
+}
+
+/// The rows of `menu` (None: of every menu) are where Windows put them again.
+unsafe fn put_back(menu: Option<HMENU>) {
+    let rows: Vec<OutRow> = OUT.with_borrow_mut(|v| {
+        let (back, out) = std::mem::take(v).into_iter().partition(|r| menu.is_none_or(|m| m == r.menu));
+        *v = out;
+        back
+    });
+    for mut r in rows.into_iter().rev() { // the last one taken is the first one back: every place is right again
+        r.row.dwTypeData = PWSTR(r.text.as_mut_ptr());
+        unsafe { let _ = InsertMenuItemW(r.menu, r.pos, true, &r.row); }
+    }
+}
+
 /// Localized display name of Windows' "Send to > Compressed (zipped) folder", cached once to avoid per-click disk I/O.
 pub(crate) fn system_zip_name() -> Option<String> {
     static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
@@ -661,20 +708,19 @@ pub(crate) fn system_zip_name() -> Option<String> {
     }).clone()
 }
 
-/// Strips matching Windows "Compressed (zipped) folder" rows from a single populated menu level without expanding submenus.
-pub(crate) unsafe fn strip_system_zip(menu: HMENU) {
+/// Takes Windows' "Compressed (zipped) folder" out of a single populated menu level without expanding submenus.
+unsafe fn strip_system_zip(menu: HMENU) {
     let Some(name) = system_zip_name() else { return };
     unsafe { strip_menu_name(menu, &name); }
 }
 
 unsafe fn strip_menu_name(menu: HMENU, name: &str) {
-    use windows::Win32::UI::WindowsAndMessaging::{DeleteMenu, GetMenuItemCount, GetMenuStringW, MF_BYPOSITION};
     unsafe {
         for i in (0..GetMenuItemCount(Some(menu)).max(0)).rev() {
             let mut b = [0u16; 256];
             let n = GetMenuStringW(menu, i as u32, Some(&mut b), MF_BYPOSITION);
             if String::from_utf16_lossy(&b[..n.max(0) as usize]).replace('&', "").eq_ignore_ascii_case(name) {
-                let _ = DeleteMenu(menu, i as u32, MF_BYPOSITION);
+                take_out(menu, i as u32);
             }
         }
     }
@@ -696,7 +742,7 @@ fn hide_shell_pins(cm: &IContextMenu, menu: HMENU) {
             let end = verb.iter().position(|&c| c == 0).unwrap_or(verb.len());
             let verb = String::from_utf16_lossy(&verb[..end]);
             if verb.eq_ignore_ascii_case("pintohome") || verb.eq_ignore_ascii_case("unpinfromhome") {
-                let _ = DeleteMenu(menu, pos as u32, MF_BYPOSITION);
+                take_out(menu, pos as u32);
             }
         }
     }
@@ -753,12 +799,8 @@ unsafe extern "system" fn menu_host_proc(h: windows_sys::Win32::Foundation::HWND
     unsafe {
         match m {
             super::WM_DRAWITEM | super::WM_MEASUREITEM if super::menu::message(h, m, lp) => 1,
-            super::WM_INITMENUPOPUP => {
-                let res = menu_msg(m, wp, lp);
-                strip_system_zip(HMENU(wp as *mut c_void));
-                if super::menu::themed_shell_active() { super::menu::init_shell_popup(wp as _); }
-                res.unwrap_or_else(|| windows_sys::Win32::UI::WindowsAndMessaging::DefWindowProcW(h, m, wp, lp))
-            }
+            super::WM_INITMENUPOPUP => init_popup(wp, lp)
+                .unwrap_or_else(|| windows_sys::Win32::UI::WindowsAndMessaging::DefWindowProcW(h, m, wp, lp)),
             super::WM_MENUCHAR if super::menu::themed_shell_active() => menu_msg(m, wp, lp).filter(|&r| r != 0)
                 .or_else(|| super::menu::menu_char(lp as _, wp as u16))
                 .unwrap_or_else(|| windows_sys::Win32::UI::WindowsAndMessaging::DefWindowProcW(h, m, wp, lp)),
@@ -793,8 +835,6 @@ unsafe fn show_inline(hwnd: HWND, paths: &[PathBuf], extra: &[(u32, &str)], pt: 
         let menu = CreatePopupMenu()?;
         let mut popup = super::menu::Popup::new(menu.0);
         cm.QueryContextMenu(menu, 0, 1, 0x7FFF, if shift { CMF_NORMAL | CMF_EXTENDEDVERBS } else { CMF_NORMAL }).ok()?;
-        strip_system_zip(menu);
-        if extra.iter().any(|&(id, _)| id == super::MENU_PIN) { hide_shell_pins(&cm, menu); }
         if !extra.is_empty() {
             let _ = InsertMenuW(menu, 0, MF_BYPOSITION | MF_SEPARATOR, 0, PCWSTR::null());
             for (id, text) in extra.iter().rev() {
@@ -802,11 +842,14 @@ unsafe fn show_inline(hwnd: HWND, paths: &[PathBuf], extra: &[(u32, &str)], pt: 
                 let _ = InsertMenuW(menu, 0, MF_BYPOSITION | MF_STRING, *id as usize, PCWSTR(t.as_ptr()));
             }
         }
+        strip_system_zip(menu);
+        if extra.iter().any(|&(id, _)| id == super::MENU_PIN) { hide_shell_pins(&cm, menu); }
         if themed { popup.apply_shell_theme(); }
         let msg = if super::menu::themed_shell_active() { cm.cast::<IContextMenu3>().ok().map(MenuMessages::Themed) } else { None };
         let _guard = MenuMessagesGuard::set(msg.or_else(|| cm.cast::<IContextMenu2>().ok().map(MenuMessages::Native)));
         let _ = SetForegroundWindow(hwnd);
         let id = TrackPopupMenuEx(menu, TPM_RETURNCMD.0 | TPM_RIGHTBUTTON.0, pt.x, pt.y, hwnd, None).0;
+        put_back(None);
         let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
         drop(_guard);
         if id == 0 || extra.iter().any(|e| e.0 as i32 == id) {
@@ -952,8 +995,6 @@ pub fn show(h: *mut c_void, paths: &[PathBuf], extra: &[(u32, &str)], at: Option
             };
             if cancel_w.load(Relaxed) { return; }
 
-            strip_system_zip(menu);
-            if extra_owned.iter().any(|&(id, _)| id == super::MENU_PIN) { hide_shell_pins(&cm, menu); }
             if !extra_owned.is_empty() {
                 let _ = InsertMenuW(menu, 0, MF_BYPOSITION | MF_SEPARATOR, 0, PCWSTR::null());
                 for (id, text) in extra_owned.iter().rev() {
@@ -961,6 +1002,8 @@ pub fn show(h: *mut c_void, paths: &[PathBuf], extra: &[(u32, &str)], at: Option
                     let _ = InsertMenuW(menu, 0, MF_BYPOSITION | MF_STRING, *id as usize, PCWSTR(t.as_ptr()));
                 }
             }
+            strip_system_zip(menu);
+            if extra_owned.iter().any(|&(id, _)| id == super::MENU_PIN) { hide_shell_pins(&cm, menu); }
             if themed { popup.apply_shell_theme(); }
             let msg = if super::menu::themed_shell_active() { cm.cast::<IContextMenu3>().ok().map(MenuMessages::Themed) } else { None };
             let _guard = MenuMessagesGuard::set(msg.or_else(|| cm.cast::<IContextMenu2>().ok().map(MenuMessages::Native)));
@@ -968,6 +1011,7 @@ pub fn show(h: *mut c_void, paths: &[PathBuf], extra: &[(u32, &str)], at: Option
             ready_w.store(true, Relaxed);
             let _ = SetForegroundWindow(host);
             let id = TrackPopupMenuEx(menu, TPM_RETURNCMD.0 | TPM_RIGHTBUTTON.0, pt.x, pt.y, host, None).0;
+            put_back(None);
             let _ = PostMessageW(Some(host), WM_NULL, WPARAM(0), LPARAM(0));
             drop(_guard);
 
@@ -1106,6 +1150,43 @@ mod menu_hang_tests {
             assert_eq!(GetMenuItemID(m, 0), 1);
             assert_eq!(GetMenuItemID(m, 1), 3);
             let _ = DestroyMenu(m);
+        }
+    }
+
+    fn rows(m: HMENU) -> Vec<(String, u32, usize, u32)> {
+        (0..unsafe { GetMenuItemCount(Some(m)) } as u32).map(|i| unsafe {
+            let mut b = [0u16; 64];
+            let mut mi = MENUITEMINFOW { cbSize: size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_ID | MIIM_DATA | MIIM_STATE | MIIM_STRING, dwTypeData: PWSTR(b.as_mut_ptr()), cch: 64, ..Default::default() };
+            GetMenuItemInfoW(m, i, true, &mut mi).unwrap();
+            (String::from_utf16_lossy(&b[..mi.cch as usize]), mi.wID, mi.dwItemData, mi.fState.0)
+        }).collect()
+    }
+
+    /// Windows' "Send to" runs the entry at the place it gave the picked command, so every row has to be back by then.
+    #[test]
+    fn windows_gets_its_menu_back_as_it_built_it() {
+        unsafe {
+            let (m, other) = (CreatePopupMenu().unwrap(), CreatePopupMenu().unwrap());
+            for (i, name) in ["Bluetooth", "Zip", "Desktop", "Zip", "Documents"].iter().enumerate() {
+                let mut t = super::super::w(name);
+                let mi = MENUITEMINFOW { cbSize: size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_ID | MIIM_DATA | MIIM_STATE | MIIM_STRING, wID: 29 + i as u32, dwItemData: 100 + i, fState: if i == 3 { MFS_DISABLED } else { MFS_ENABLED }, dwTypeData: PWSTR(t.as_mut_ptr()), ..Default::default() };
+                InsertMenuItemW(m, i as u32, true, &mi).unwrap();
+            }
+            let _ = AppendMenuW(other, MF_STRING, 7, w!("Zip"));
+            let built = rows(m);
+            strip_menu_name(m, "zip");
+            strip_menu_name(other, "zip");
+            assert_eq!(rows(m).iter().map(|r| r.1).collect::<Vec<_>>(), [29, 31, 33]);
+            let _ = AppendMenuW(m, MF_STRING, 34, w!("Late")); // Windows goes on filling "Send to" while it is open
+            put_back(Some(m));
+            assert_eq!(rows(m)[..5], built);
+            assert_eq!((rows(m)[5].1, rows(other).len()), (34, 0), "only the rows of that menu");
+            put_back(None);
+            assert_eq!(rows(other).len(), 1);
+            put_back(None);
+            assert_eq!((rows(m).len(), rows(other).len()), (6, 1), "each row comes back once");
+            let _ = DestroyMenu(m);
+            let _ = DestroyMenu(other);
         }
     }
 
