@@ -25,6 +25,7 @@ Use it with `#[macro_use] extern crate winrust_common;` at the crate root.
 | `mft.rs`, `mft_runs.rs` | NTFS MFT reader and data-run decoding (rust-search, wiztree, rs-du) |
 | `search.rs`, `content.rs`, `extract.rs` | client of the rust-search pipe, search inside files, text extraction |
 | `launch.rs`, `settings.rs`, `power.rs`, `desktop.rs`, `fg.rs`, `place.rs` | shell-less versions of what Explorer normally does |
+| `menu.rs` | a right-click menu in the colours of the style: `menu::popup`. Use it, not a bare `TrackPopupMenu`, which Windows draws in its own light look |
 | `window_list.rs`, `bar_displays.rs` | which windows and displays the bar and Alt+Tab use (pure rules) |
 | `files.rs`, `wallpaper.rs` | file-manager commands subset, the desktop wallpaper bitmap |
 | `pace.rs` | the clock of every animation: WM_TIMER once per picture of the display, at most `style::frame_rate()`; one parked thread per program. Use it, not a 15 ms `SetTimer` |
