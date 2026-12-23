@@ -113,6 +113,7 @@ pub(crate) fn with_payload<T>(need: &[&str], f: impl FnOnce(&Path) -> Result<T, 
         .map_err(|e| tf!("распаковка {n}: {e}", "unpacking {n}: {e}", ja: "{n} を展開中: {e}", pt: "descompactando {n}: {e}", zh: "正在解压 {n}：{e}", es: "desempaquetando {n}: {e}", de: "{n} wird entpackt: {e}", fr: "décompression de {n} : {e}", tr: "çıkarılıyor {n}: {e}", tw: "正在解壓縮 {n}：{e}"))
     };
     let r = need.iter().try_for_each(unpack).and_then(|_| f(&d));
+    note_placed(&d, need); // after a failure too: what is in place by then is this version's
     let _ = fs::remove_dir_all(&d);
     r
 }

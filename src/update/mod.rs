@@ -1,17 +1,19 @@
 //! Automatic updates without a UAC prompt: a scheduled task runs `WinRust.exe autoupdate` as SYSTEM at boot and once a day.
 //! It reads the latest release's signed manifest (manifest.rs), downloads only the exes whose hash differs from the
 //! installed copy, checks each against the manifest and swaps it in. Nothing new is installed and no setting is changed:
-//! only files that are already in Program Files get replaced.
+//! only files that are already in Program Files get replaced, and only by a higher version than the one that put them
+//! there (placed.rs): a build installed by hand stays until then.
 //!
 //! A running exe cannot be overwritten but can be renamed: the old one becomes `<name>.exe.old` (deleted on the next run)
 //! and the new one is used from the program's next start (sign-in, reboot, or when rs-shell restarts it).
 use crate::*;
 mod engine;
 mod manifest;
+mod placed;
 mod swap;
-use engine::{ReleaseConfig, ReleaseTransport, apply_targets, check_release, combine_outcomes, available_version, needs_update};
+use engine::{ReleaseConfig, ReleaseTransport, carry_along, check_release, combine_outcomes, available_version};
 use i18n::install::{ARP_KEY as ARP, autoupdate_enabled, home, self_exe, version_file};
-use manifest::{marker_outdated, sha256_hex, ver};
+use manifest::{marker_outdated, ver};
 
 /// The owner's ed25519 public key (`winrust-sign keygen`). The private half never enters the repository.
 const KEY: &str = include_str!("../../update-key.pub");
@@ -78,6 +80,12 @@ impl ReleaseTransport for CurlTransport {
         let curl = PathBuf::from(env::var("SystemRoot").unwrap_or(r"C:\Windows".into())).join(r"System32\curl.exe");
         run(&curl.to_string_lossy(), &["-fsSL", "--retry", "2", "--max-time", "600", "-o", &dst.to_string_lossy(), url])
     }
+}
+
+/// After an install or update by hand: the programs unpacked in `dir` that are now in place are this version's, so the
+/// updater leaves them alone until a higher one comes.
+pub(crate) fn note_placed(dir: &Path, names: &[&str]) {
+    soft("placed.txt", placed::note_unpacked(&home(), current(), dir, names, &targets));
 }
 
 /// Leftovers of earlier swaps whose program has exited since.
@@ -167,46 +175,17 @@ pub(crate) fn autoupdate(approved: Option<&str>) -> Result<String, String> {
     combine_outcomes(r, own)
 }
 
-/// A release may ship WinRust.exe alone (the plugins ride inside it). Once the auto-updater has put such a release in
-/// (version.txt is this copy's own version), this copy replaces installed plugins that differ from the ones it carries,
-/// once per version (plugins.txt). A plugin updated by hand afterwards (`update`, a dev build) is left alone.
+/// Stage 2: the programs this copy carries, for the installed ones (`carry_along` in engine.rs).
 fn from_self(work: &Path) -> Result<String, String> {
-    let own = format!("v{}", env!("CARGO_PKG_VERSION"));
-    let read = |f: &str| fs::read_to_string(home().join(f)).map(|s| s.trim().to_string()).unwrap_or_default();
     let me = env::current_exe().ok().and_then(|p| p.canonicalize().ok());
-    if read("version.txt") != own || read("plugins.txt") == own || me != self_exe().canonicalize().ok() {
+    if me != self_exe().canonicalize().ok() {
         return Ok(String::new());
     }
-    let (mut done, mut errs) = (vec![], vec![]);
-    for (name, bytes) in PAYLOAD.iter() {
-        let sha = sha256_hex(bytes);
-        let mut stale = vec![];
-        let mut read_err = false;
-        for t in targets(name) {
-            match needs_update(name, &t, &sha) {
-                Ok(true) => stale.push(t),
-                Ok(false) => {}
-                Err(e) => {
-                    errs.push(e);
-                    read_err = true;
-                }
-            }
-        }
-        if read_err || stale.is_empty() {
-            continue;
-        }
-        let tmp = work.join(name);
-        match fs::write(&tmp, bytes).map_err(|e| format!("{name}: {e}")).and_then(|_| apply_targets(&tmp, &stale, &put)) {
-            Ok(()) => done.push(*name),
-            Err(e) => errs.push(e),
-        }
+    let done = carry_along(current(), &PAYLOAD, &home(), work, &targets, &put)?;
+    if done.is_some() {
+        sync_arp_version(current());
     }
-    let msg = if done.is_empty() { String::new() } else { tf!("{own}: обновлено {}", "{own}: updated {}", ja: "{own}: {} を更新しました", pt: "{own}: atualizado {}", zh: "{own}：已更新 {}", es: "{own}: actualizado {}", de: "{own}: {} aktualisiert", fr: "{own} : {} mis à jour", tr: "{own}: {} güncellendi", tw: "{own}：已更新 {}", done.join(", ")) };
-    if errs.is_empty() {
-        let _ = fs::write(home().join("plugins.txt"), &own); // failed files are retried on the next run
-        sync_arp_version(&own);
-        Ok(msg)
-    } else { Err(format!("{msg}; {}", errs.join("; "))) }
+    Ok(done.unwrap_or_default())
 }
 
 /// A newer signed release than this one, found by the installer window (None until found, or when up to date).
@@ -287,6 +266,7 @@ fn enable() -> Result<(), String> {
     let newer = fs::read_to_string(version_file()).ok().filter(|s| self_exe().is_file() && marker_outdated(current(), s));
     if !same && newer.is_none() {
         put(&me, &self_exe())?;
+        soft("placed.txt", placed::note(&home(), current(), &[self_exe()]));
         // installed by hand over an older release (or fresh install with no marker yet): keep version.txt current (#836)
         let marker = version_file();
         let existing = fs::read_to_string(&marker).ok();

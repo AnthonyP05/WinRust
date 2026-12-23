@@ -21,6 +21,8 @@ What each plugin changes in Windows and how that is undone. Used by the window a
 ## Rules
 
 - Save the old value in the journal **before** you write a new one (`Journal::set_reg` and friends). A change with no journal entry cannot be undone.
+- Copy an exe into place from inside `with_payload` only: it writes down which version put the program there (`note_placed`), and the
+  updater goes by that. A place that `targets()` in `src/update/mod.rs` does not name is not recorded.
 - An install that fails on a first install is rolled back by `install_plugin`; on an update it must leave the working copy alone.
 - Non-fatal problems go to `soft(what, result)`: they become a warning count and a line in `install.log`.
 - The installer is elevated. Anything a user could write (temp folders, a user-owned journal) must not decide what runs as SYSTEM:

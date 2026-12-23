@@ -6,8 +6,9 @@ use std::{
 };
 use winrust_common::tf;
 
-use super::{manifest, swap};
+use super::{manifest, placed, swap};
 use manifest::{Manifest, VersionAction, sha256_hex, ver, version_action, verify};
+use placed::{Placed, note};
 use swap::swap_all;
 
 /// Downloads a release artifact from `url` into `dst`.
@@ -39,6 +40,24 @@ pub(crate) fn needs_update(name: &str, t: &Path, sha: &str) -> Result<bool, Stri
         }),
         Err(e) => Err(format!("{}: {e}", t.display())),
     }
+}
+
+/// Where version `new` of `name` has to go: over a different build that a lower version put there (placed.rs), or in the
+/// empty place of a new companion. A program of the same or a higher version is not even read.
+fn stale_targets(name: &str, sha: &str, new: &[u64], home: &Path, targets: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
+    let placed = Placed::load(home);
+    let (mut stale, mut errs) = (vec![], vec![]);
+    for t in targets {
+        if t.is_file() && !placed.replaced_by(&t, new) {
+            continue;
+        }
+        match needs_update(name, &t, sha) {
+            Ok(true) => stale.push(t),
+            Ok(false) => {}
+            Err(e) => errs.push(e),
+        }
+    }
+    if errs.is_empty() { Ok(stale) } else { Err(errs.join("; ")) }
 }
 
 /// Combines Stage 1 (`check_release`) and Stage 2 (`from_self`) results without dropping either message or error.
@@ -124,23 +143,16 @@ pub(crate) fn check_release(
         }
         VersionAction::Proceed => {}
     }
-    let (mut done, mut errs) = (vec![], vec![]);
+    let (mut done, mut errs, mut unnoted) = (vec![], vec![], vec![]);
     for (sha, name) in &m.files {
-        let mut stale = vec![];
-        let mut read_err = false;
-        for t in resolve_targets(name) {
-            match needs_update(name, &t, sha) {
-                Ok(true) => stale.push(t),
-                Ok(false) => {}
-                Err(e) => {
-                    errs.push(e);
-                    read_err = true;
-                }
+        let stale = match stale_targets(name, sha, &new_v, cfg.home, resolve_targets(name)) {
+            Ok(s) if s.is_empty() => continue, // not installed, or already this version
+            Ok(s) => s,
+            Err(e) => {
+                errs.push(e); // failed to read an installed target
+                continue;
             }
-        }
-        if read_err || stale.is_empty() {
-            continue; // failed to read an installed target, not installed, or already this version
-        }
+        };
         let tmp = cfg.work.join(name);
         // GitHub turns spaces in asset names into dots
         let got = transport.fetch(&format!("{}/download/{}/{}", cfg.base, m.version, name.replace(' ', ".")), &tmp).and_then(|_| {
@@ -148,15 +160,64 @@ pub(crate) fn check_release(
             if sha256_hex(&b) == *sha { Ok(()) } else { Err(tf!("{name}: хеш не совпадает с манифестом", "{name}: hash does not match the manifest", ja: "{name}: ハッシュがマニフェストと一致しません", pt: "{name}: o hash não corresponde ao manifesto", zh: "{name}：哈希与清单不匹配", es: "{name}: el hash no coincide con el manifiesto", de: "{name}: Hash stimmt nicht mit dem Manifest überein", fr: "{name} : le hachage ne correspond pas au manifeste", tr: "{name}: hash değeri manifestoyla uyuşmuyor", tw: "{name}：雜湊值與資訊清單不符")) }
         });
         match got.and_then(|_| apply_targets(&tmp, &stale, place_missing)) {
-            Ok(()) => done.push(name.as_str()),
+            Ok(()) => {
+                done.push(name.as_str());
+                unnoted.extend(note(cfg.home, &m.version, &stale).err());
+            }
             Err(e) => errs.push(e),
         }
     }
     let msg = if done.is_empty() { tf!("{}: всё актуально", "{}: up to date", ja: "{}: 最新です", pt: "{}: atualizado", zh: "{}：已是最新", es: "{}: al día", de: "{}: auf dem neuesten Stand", fr: "{} : à jour", tr: "{}: güncel", tw: "{}：已是最新版本", m.version) } else { tf!("{}: обновлено {}", "{}: updated {}", ja: "{}: {} を更新しました", pt: "{}: atualizado {}", zh: "{}：已更新 {}", es: "{}: actualizado {}", de: "{}: {} aktualisiert", fr: "{} : {} mis à jour", tr: "{}: {} güncellendi", tw: "{}：已更新 {}", m.version, done.join(", ")) };
+    let msg = unnoted.iter().fold(msg, |m, e| format!("{m}; {e}")); // no reason to try again: the file is in place
     if errs.is_empty() {
         fs::write(&vfile, &m.version).map_err(|e| format!("{msg}; version.txt: {e}"))?; // failed files are retried: the version is recorded only when all went through
         Ok(msg)
     } else {
         Err(format!("{msg}; {}", errs.join("; ")))
     }
+}
+
+/// A release may ship WinRust.exe alone (the plugins ride inside it). Once version `own` of it is in (version.txt), put
+/// there by the auto-updater or by an install by hand (`enable`), it brings the installed plugins along that a lower
+/// version put in place, once per version (plugins.txt). A plugin installed or updated by hand from the same version is
+/// left alone, before this pass as well as after it: the copy in here may be the older build of the two.
+/// None: there was nothing to do for this version.
+pub(crate) fn carry_along(
+    own: &str,
+    payload: &[(&str, &[u8])],
+    home: &Path,
+    work: &Path,
+    resolve_targets: &impl Fn(&str) -> Vec<PathBuf>,
+    place_missing: &impl Fn(&Path, &Path) -> Result<(), String>,
+) -> Result<Option<String>, String> {
+    let read = |f: &str| fs::read_to_string(home.join(f)).ok().and_then(|s| ver(s.trim()));
+    let Some(new) = ver(own) else { return Ok(None) };
+    if read("version.txt").as_ref() != Some(&new) || read("plugins.txt").is_some_and(|all| all >= new) {
+        return Ok(None);
+    }
+    let (mut done, mut errs, mut unnoted) = (vec![], vec![], vec![]);
+    for (name, bytes) in payload {
+        let stale = match stale_targets(name, &sha256_hex(bytes), &new, home, resolve_targets(name)) {
+            Ok(s) if s.is_empty() => continue,
+            Ok(s) => s,
+            Err(e) => {
+                errs.push(e);
+                continue;
+            }
+        };
+        let tmp = work.join(name);
+        match fs::write(&tmp, bytes).map_err(|e| format!("{name}: {e}")).and_then(|_| apply_targets(&tmp, &stale, place_missing)) {
+            Ok(()) => {
+                done.push(*name);
+                unnoted.extend(note(home, own, &stale).err());
+            }
+            Err(e) => errs.push(e),
+        }
+    }
+    let msg = if done.is_empty() { String::new() } else { tf!("{own}: обновлено {}", "{own}: updated {}", ja: "{own}: {} を更新しました", pt: "{own}: atualizado {}", zh: "{own}：已更新 {}", es: "{own}: actualizado {}", de: "{own}: {} aktualisiert", fr: "{own} : {} mis à jour", tr: "{own}: {} güncellendi", tw: "{own}：已更新 {}", done.join(", ")) };
+    let msg = unnoted.iter().fold(msg, |m, e| format!("{m}; {e}")); // no reason to try again: plugins.txt covers it
+    if errs.is_empty() {
+        let _ = fs::write(home.join("plugins.txt"), own); // failed files are retried on the next run
+        Ok(Some(msg))
+    } else { Err(format!("{msg}; {}", errs.join("; "))) }
 }

@@ -41,7 +41,11 @@ parts of Windows. Each program is its own exe; none of them links to another. Th
    written to `%ProgramFiles%\WinRust\journal\<plugin>.txt` first, and uninstall replays it. Failed first installs roll back at once.
 4. Updates: a SYSTEM scheduled task runs `WinRust.exe autoupdate`. It reads the signed manifest of the latest GitHub release,
    downloads only changed exes, and swaps each in by renaming the running one to `.old` (`src/update/`). The signing public key
-   is `update-key.pub`.
+   is `update-key.pub`. A new `WinRust.exe` then brings the installed programs along from the ones embedded in it, once per version.
+   A program is replaced only by a strictly higher version than the one that put it there, never by another build of the same
+   version. That version is written down per program by every install, update by hand and swap (`src/update/placed.rs`).
+   The files in `%ProgramFiles%\WinRust`: `version.txt` = the WinRust version in place, `plugins.txt` = the version whose programs
+   were all brought along, `placed.txt` = the version of each program (no line for one: `plugins.txt` counts).
 5. Programs find each other by path (`targets()` in `src/update/mod.rs` lists where each exe lives), by `winrust-common` helpers
    (`launch`, `settings`, `style`) and by the settings under `%ProgramData%\WinRust` and `%APPDATA%\WinRust`.
 6. Language and style are global: the language file is read by every program and a "style changed" window message makes them repaint.

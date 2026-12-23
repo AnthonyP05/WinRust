@@ -52,6 +52,11 @@ the person presses Yes. Do not bypass UAC or change its settings. Afterwards:
 2. Check the process runs (`Get-Process topbar,reshell` and so on).
 3. If there is no `updated` or there is an error, show the text to the person. Do not delete files or repair the registry yourself.
 
+The launcher that ran is copied to `%ProgramFiles%\WinRust\WinRust.exe`, with the programs that were embedded when it was built. The
+scheduled update leaves a build installed by hand alone until a WinRust with a higher version number is installed; it cannot tell two
+builds of one version apart. So after raising the version in `Cargo.toml` run `scripts\build-all.ps1`: the programs embedded in that
+launcher replace every installed one of a lower version.
+
 `update` is only for a plugin that is already installed. `install`, `uninstall` and `rollback` only on a direct request.
 
 ## Add a plugin
