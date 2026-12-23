@@ -359,6 +359,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             winrust_common::shortcuts::reload();
             return 0;
         }
+        winrust_common::menu::paint_opened(m, wp, lp);
         match m {
             WM_CREATE => on_create(h),
             WM_DPICHANGED => {

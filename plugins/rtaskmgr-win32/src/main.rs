@@ -287,6 +287,7 @@ fn main() {
 
     let a = app.clone();
     let _raw = nwg::bind_raw_event_handler(&app.win.handle, 0x10000, move |hwnd, msg, w, l| -> Option<isize> {
+        unsafe { winrust_common::menu::paint_opened(msg, w, l) };
         match msg {
             WM_PAINT => {
                 a.paint(hwnd);

@@ -822,6 +822,7 @@ fn shell_verb_is_read_only(verb: &str) -> bool {
 
 unsafe extern "system" fn menu_host_proc(h: windows_sys::Win32::Foundation::HWND, m: u32, wp: windows_sys::Win32::Foundation::WPARAM, lp: windows_sys::Win32::Foundation::LPARAM) -> windows_sys::Win32::Foundation::LRESULT {
     unsafe {
+        winrust_common::menu::paint_opened(m, wp, lp);
         match m {
             super::WM_DRAWITEM | super::WM_MEASUREITEM if super::menu::message(h, m, lp) => 1,
             super::WM_INITMENUPOPUP => init_popup(wp, lp)
@@ -911,7 +912,7 @@ unsafe fn show_inline(hwnd: HWND, paths: &[PathBuf], extra: &[(u32, &str)], pt: 
         let msg = if super::menu::themed_shell_active() { cm.cast::<IContextMenu3>().ok().map(MenuMessages::Themed) } else { None };
         let _guard = MenuMessagesGuard::set(msg.or_else(|| cm.cast::<IContextMenu2>().ok().map(MenuMessages::Native)));
         let _ = SetForegroundWindow(hwnd);
-        let id = TrackPopupMenuEx(menu, TPM_RETURNCMD.0 | TPM_RIGHTBUTTON.0, pt.x, pt.y, hwnd, None).0;
+        let id = TrackPopupMenuEx(menu, TPM_RETURNCMD.0 | TPM_RIGHTBUTTON.0 | TPM_NOANIMATION.0, pt.x, pt.y, hwnd, None).0;
         put_back(None);
         let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
         drop(_guard);
@@ -1137,7 +1138,7 @@ pub fn show(h: *mut c_void, paths: &[PathBuf], extra: &[(u32, &str)], at: Option
             let _ = PostMessageW(Some(HWND(main_raw as *mut c_void)), WM_NULL, WPARAM(0), LPARAM(0)); // the wait is over: no more hint
             let clicks = ClickGate::new(asked, reach);
             let _ = SetForegroundWindow(host);
-            let id = TrackPopupMenuEx(menu, TPM_RETURNCMD.0 | TPM_RIGHTBUTTON.0, pt.x, pt.y, host, None).0;
+            let id = TrackPopupMenuEx(menu, TPM_RETURNCMD.0 | TPM_RIGHTBUTTON.0 | TPM_NOANIMATION.0, pt.x, pt.y, host, None).0;
             drop(clicks);
             put_back(None);
             let _ = PostMessageW(Some(host), WM_NULL, WPARAM(0), LPARAM(0));

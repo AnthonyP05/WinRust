@@ -46,13 +46,50 @@ pub unsafe fn popup(owner: HWND, at: POINT, dpi: i32, items: &[(usize, &str)]) -
         }
         let owner_proc = SetWindowLongPtrW(owner, GWLP_WNDPROC, on_owner as *const () as isize);
         OPEN.set(Some(Open { owner_proc, popup: 0, popup_proc: 0, font: font as isize, dpi }));
-        let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, 0, owner, null());
+        let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NOANIMATION, at.x, at.y, 0, owner, null());
         SetWindowLongPtrW(owner, GWLP_WNDPROC, owner_proc);
         OPEN.set(None);
         DestroyMenu(m);
         DeleteObject(back);
         DeleteObject(font);
         cmd
+    }
+}
+
+/// Which menu of this thread still waits to be painted, see `paint_opened`.
+#[derive(Clone, Copy)]
+struct Opened { shown: bool, fresh: bool }
+
+impl Opened {
+    /// true: the menu that just came up faded in: a submenu, or one of a menu bar.
+    fn step(&mut self, msg: u32, wp: WPARAM) -> bool {
+        match msg {
+            WM_ENTERMENULOOP => self.shown = wp != 0, // by TrackPopupMenu, so without the fade
+            WM_INITMENUPOPUP => self.fresh = true,
+            WM_ENTERIDLE if std::mem::take(&mut self.fresh) => return !std::mem::take(&mut self.shown),
+            _ => {}
+        }
+        false
+    }
+}
+
+/// For the window procedure of a program with submenus or a menu bar: hand it every message. Windows fades menus in,
+/// and it can end up in a state where it never has the rows of a fading menu drawn: every program's menus stay white then,
+/// but for the rows the pointer passes. So we show menus with TPM_NOANIMATION (also less work). A submenu and the menus of a
+/// bar fade in all the same: they are painted once more as soon as they wait for the pointer.
+///
+/// # Safety
+/// The arguments must be those of a message Windows sent.
+pub unsafe fn paint_opened(msg: u32, wp: WPARAM, lp: LPARAM) {
+    thread_local! { static OPENED: Cell<Opened> = const { Cell::new(Opened { shown: false, fresh: false }) }; }
+    if !matches!(msg, WM_ENTERMENULOOP | WM_INITMENUPOPUP | WM_ENTERIDLE) || msg == WM_ENTERIDLE && wp != MSGF_MENU as usize {
+        return;
+    }
+    let mut o = OPENED.get();
+    let faded = o.step(msg, wp);
+    OPENED.set(o);
+    if faded {
+        unsafe { RedrawWindow(lp as HWND, null(), null_mut(), RDW_INVALIDATE) };
     }
 }
 
@@ -275,6 +312,17 @@ mod tests {
         assert_eq!(by_letter(&rows, Some(0), key('x')), None);
         assert_eq!(by_letter(&[0xD83D, key('a')], None, 0xDE00), None); // half of a surrogate pair is no letter
         assert_eq!(by_letter(&"Уо".encode_utf16().collect::<Vec<_>>(), None, key('О')), Some((1, true)));
+    }
+
+    #[test]
+    fn only_a_menu_that_fades_in_is_painted_again() {
+        let mut o = Opened { shown: false, fresh: false };
+        let mut go = |wp: WPARAM, msgs: &[u32]| msgs.iter().map(|&m| o.step(m, wp)).collect::<Vec<_>>();
+        assert_eq!(go(1, &[WM_ENTERMENULOOP, WM_INITMENUPOPUP, WM_ENTERIDLE, WM_ENTERIDLE]), [false; 4], "the menu itself");
+        assert_eq!(go(1, &[WM_INITMENUPOPUP, WM_ENTERIDLE, WM_ENTERIDLE]), [false, true, false], "its submenu, once");
+        assert_eq!(go(1, &[WM_INITMENUPOPUP, WM_ENTERIDLE]), [false, true], "opened a second time");
+        assert_eq!(go(1, &[WM_ENTERMENULOOP, WM_INITMENUPOPUP, WM_ENTERIDLE]), [false; 3], "the next menu");
+        assert_eq!(go(0, &[WM_ENTERMENULOOP, WM_INITMENUPOPUP, WM_ENTERIDLE]), [false, false, true], "a menu bar");
     }
 
     #[test]

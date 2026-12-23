@@ -794,7 +794,7 @@ fn open_menu(h: HWND, i: usize) {
     UI.with_borrow_mut(|u| u.open = Some(i));
     redraw(h);
     theme::menu_bg(m);
-    let cmd = unsafe { TrackPopupMenu(m, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD, pt.x, pt.y, 0, h, std::ptr::null()) };
+    let cmd = unsafe { TrackPopupMenu(m, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NOANIMATION, pt.x, pt.y, 0, h, std::ptr::null()) };
     UI.with_borrow_mut(|u| u.open = None);
     redraw(h);
     if cmd != 0 {

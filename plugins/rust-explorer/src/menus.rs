@@ -25,7 +25,7 @@ pub(super) fn zip_menu(h: HWND, paths: &[PathBuf]) {
         for (i, lbl) in items { AppendMenuW(m, MF_STRING, i, w(lbl).as_ptr()); }
         let mut pt: POINT = std::mem::zeroed();
         GetCursorPos(&mut pt);
-        let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, ptr::null());
+        let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NOANIMATION, pt.x, pt.y, 0, h, ptr::null());
         DestroyMenu(m);
         id
     };
@@ -416,7 +416,7 @@ pub(super) fn nav_menu(h: HWND, path: PathBuf, pinned_row: bool, row: usize, at:
             // The Shell may not have a menu for a disconnected folder. Its shortcut can still be removed.
             let menu = CreatePopupMenu();
             AppendMenuW(menu, MF_STRING, MENU_PIN as usize, w(pins::Action::Unpin.label()).as_ptr());
-            let picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, 0, h, ptr::null());
+            let picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NOANIMATION, at.x, at.y, 0, h, ptr::null());
             DestroyMenu(menu);
             if picked == MENU_PIN as i32 { edit_pin(h, &path, pins::Action::Unpin); }
         },

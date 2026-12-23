@@ -359,6 +359,7 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM,
         return 0;
     }
     unsafe {
+        winrust_common::menu::paint_opened(msg, wp, lp);
         match msg {
             WM_ERASEBKGND => {
                 let mut r: RECT = std::mem::zeroed();

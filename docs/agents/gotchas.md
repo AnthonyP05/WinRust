@@ -79,3 +79,13 @@ real measurement (`scripts\bench.ps1`). The note about the unsigned exe and Smar
   inside the window (`BitBlt` from its DC to itself, see `paint` in `rust-settings/src/draw.rs`); send only what is new.
 - Reading values from Windows in a painter costs more than drawing them (a page of Settings: 8 ms against 1). Read them when they
   change, not once per frame.
+
+## Popup menus that stay white
+
+Windows fades menus in. Seen on Windows 11 26H2 (26300): from some moment on it never has the rows of a fading menu drawn, in any
+program. No WM_DRAWITEM comes, the menu stays white but for the rows the pointer passes. The cause in Windows is not known.
+
+- Give every `TrackPopupMenu` / `TrackPopupMenuEx` `TPM_NOANIMATION`. Without `TPM_NONOTIFY`: that one also keeps back the messages below.
+- The flag does not reach submenus and the menus of a menu bar. A window procedure that owns some hands its messages to
+  `winrust_common::menu::paint_opened`, which has them painted once more.
+- To see it without a screen: count the WM_DRAWITEMs of a menu opened on a desktop of its own (`CreateDesktop`).
