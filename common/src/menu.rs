@@ -2,7 +2,7 @@
 //! screen readers); only the drawing is ours, and nothing runs while no menu is open.
 //! One call shows it: the window procedure of the program needs no code for it.
 //! For plain lists of commands. rust-explorer and wintools have icons, ticks and submenus and draw their own menus.
-use crate::style::{pal, style, ui_face};
+use crate::style::{menu_pal as pal, style, ui_face};
 use std::{cell::Cell, mem::zeroed, ptr::{null, null_mut}};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},

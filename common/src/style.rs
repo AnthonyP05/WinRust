@@ -604,8 +604,13 @@ pub const GOOD: u32 = rgb(48, 209, 88);
 pub const WARN: u32 = rgb(255, 214, 10);
 pub const BAD: u32 = rgb(255, 69, 58);
 
+/// The style's own colours, without the user's.
+fn base_pal() -> &'static Pal {
+    if style() == Style::Mac && mac_light() { &MAC_LIGHT } else { &PALS[ALL.iter().position(|&s| s == style()).unwrap_or(0)] }
+}
+
 pub fn pal() -> &'static Pal {
-    let base = if style() == Style::Mac && mac_light() { &MAC_LIGHT } else { &PALS[ALL.iter().position(|&s| s == style()).unwrap_or(0)] };
+    let base = base_pal();
     let Some(o) = custom_colors() else { return base };
     // one leaked copy per (style, overrides): a handful at most, and pal() has to hand out a reference
     static CACHE: std::sync::Mutex<Vec<(usize, [u32; 7], &'static Pal)>> = std::sync::Mutex::new(Vec::new());
@@ -635,6 +640,33 @@ fn custom_pal(base: &Pal, o: [u32; 7]) -> Pal {
         text,
         dim: get(6, if derive { mix(bg, text, 0.55) } else { base.dim }),
     }
+}
+
+/// `pal()` for a menu, whose text stands on nothing but the background.
+pub(crate) fn menu_pal() -> Pal {
+    legible_pal(base_pal(), custom_colors().unwrap_or([u32::MAX; 7]))
+}
+
+/// As `custom_pal`, but the style's text gives way to the style's background colour where it cannot be read on the user's
+/// background: a light style's black on black. Hover and lines follow. A text colour the user picked stays.
+fn legible_pal(base: &Pal, mut o: [u32; 7]) -> Pal {
+    let p = custom_pal(base, o);
+    if o[5] != u32::MAX || contrast(p.text, p.bg) >= 3.0 {
+        return p;
+    }
+    o[5] = base.bg;
+    custom_pal(base, o)
+}
+
+/// The contrast of two colours as WCAG counts it: 1 (the same) to 21 (black and white); under 3 nothing is legible.
+fn contrast(a: u32, b: u32) -> f32 {
+    let lin = |v: u32| match (v & 255) as f32 / 255.0 {
+        s if s <= 0.04045 => s / 12.92,
+        s => ((s + 0.055) / 1.055).powf(2.4),
+    };
+    let bright = |c: u32| 0.2126 * lin(c) + 0.7152 * lin(c >> 8) + 0.0722 * lin(c >> 16) + 0.05;
+    let (a, b) = (bright(a), bright(b));
+    a.max(b) / a.min(b)
 }
 
 /// Names of the colours the user can set, in the order of `Pal`'s fields (bg, line, hover, active, accent, text, dim).
@@ -1534,6 +1566,28 @@ mod tests {
         assert_eq!(PALS[9].bg, rgb(32, 32, 32));
         assert_eq!(PALS[8].accent, rgb(0, 103, 192));
         assert_eq!(PALS[9].accent, rgb(96, 205, 255));
+    }
+
+    #[test]
+    fn a_menu_is_legible_on_a_background_of_the_users_own() {
+        const NO: u32 = u32::MAX;
+        let light = &PALS[8];
+        let all = |p: Pal| [p.bg, p.line, p.hover, p.active, p.accent, p.text, p.dim];
+        // Windows 11 light on black: the style's own light grey, hover and line go with it
+        let p = legible_pal(light, [0, NO, NO, NO, NO, NO, NO]);
+        assert_eq!((p.bg, p.text, p.hover, p.line), (0, light.bg, mix(0, light.bg, 0.07), mix(0, light.bg, 0.12)));
+        // nothing else changes: no own colours, a legible pair, a text colour the user picked
+        for (base, o) in [(light, [NO; 7]), (light, [rgb(255, 250, 200), NO, NO, NO, NO, NO, NO]), (&PALS[2], [0, NO, NO, NO, NO, NO, NO]), (light, [0, NO, NO, NO, NO, rgb(20, 20, 20), NO])] {
+            assert_eq!(all(legible_pal(base, o)), all(custom_pal(base, o)));
+        }
+        // every style on every kind of background
+        for base in PALS.iter().chain([&MAC_LIGHT]) {
+            for i in 0..512 {
+                let bg = rgb((i & 7) as u8 * 36, (i >> 3 & 7) as u8 * 36, (i >> 6) as u8 * 36);
+                assert!(contrast(legible_pal(base, [bg, NO, NO, NO, NO, NO, NO]).text, bg) >= 3.0, "{:06x} on {bg:06x}", base.text);
+            }
+        }
+        assert!((contrast(0, 0xFF_FFFF) - 21.0).abs() < 0.01);
     }
 
     #[test]
