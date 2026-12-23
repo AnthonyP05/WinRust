@@ -89,7 +89,7 @@ pub unsafe fn paint_opened(msg: u32, wp: WPARAM, lp: LPARAM) {
     let faded = o.step(msg, wp);
     OPENED.set(o);
     if faded {
-        unsafe { RedrawWindow(lp as HWND, null(), null_mut(), RDW_INVALIDATE) };
+        unsafe { RedrawWindow(lp as HWND, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_FRAME) };
     }
 }
 
