@@ -725,6 +725,7 @@ pub unsafe fn draw_text_clipped(
     if text.is_empty() || empty(r) || empty(clip) {
         return true;
     }
+    let color = unsafe { crate::style::ink_at(dc, meet(r, clip), flags, color) };
     let Some(spec) = (unsafe { active_font(dc) }) else {
         unsafe { gdi_fallback(dc, text, r, color, flags) };
         return false;
@@ -800,6 +801,7 @@ pub unsafe fn draw_text_batch(
             if text.is_empty() || empty(at) || empty(bounds) {
                 continue;
             }
+            let color = unsafe { crate::style::ink_at(dc, at, flags, color) };
             let spec = FontSpec { face: face.to_string(), px: px.max(1), weight, italic: false };
             match unsafe { eng.draw(dc, text, FormatKey::new(spec, parsed), at, bounds, color, parsed.no_clip) } {
                 Some(true) => {}

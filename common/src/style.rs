@@ -658,6 +658,71 @@ fn legible_pal(base: &Pal, mut o: [u32; 7]) -> Pal {
     custom_pal(base, o)
 }
 
+/// The palette and the light colour for its text, where the style's own text cannot be read on the user's background:
+/// Windows 11's light style over a dark one. A text colour the user picked stays.
+fn unlit() -> Option<(&'static Pal, u32)> {
+    if style() != Style::Win11Light || custom_colors()?[5] != u32::MAX {
+        return None;
+    }
+    let p = pal();
+    (contrast(p.text, p.bg) < 3.0).then(|| (p, base_pal().bg))
+}
+
+/// The colour for text of colour `c` that stands on `behind`. It is `c`, except in Windows 11's light style on a dark
+/// background of the user's own: the cards stay white and their text dark there, but text straight on the background
+/// is near black on black, and gets as light as it was dark. Text that can be read stays as it is.
+pub fn ink(c: u32, behind: u32) -> u32 {
+    unlit().map_or(c, |(p, light)| lit(c, behind, p, light))
+}
+
+/// `ink` for text that is about to be drawn into `r` with the DT_ flags `format`: it stands on what `dc` shows there now.
+///
+/// # Safety
+/// `dc` must be a valid device context.
+pub unsafe fn ink_at(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: windows_sys::Win32::Foundation::RECT, format: u32, c: u32) -> u32 {
+    use windows_sys::Win32::Graphics::Gdi::{CLR_INVALID, DT_CENTER, DT_RIGHT, GetClipBox, GetPixel};
+    let Some((p, light)) = unlit() else { return c };
+    unsafe {
+        let mut seen = r;
+        GetClipBox(dc, &mut seen);
+        let (left, right) = (r.left.max(seen.left), r.right.min(seen.right) - 1);
+        let x = if format & DT_CENTER != 0 { (left + right) / 2 } else if format & DT_RIGHT != 0 { right } else { left };
+        match GetPixel(dc, x, (r.top.max(seen.top) + r.bottom.min(seen.bottom)) / 2) {
+            CLR_INVALID => c, // nothing of it shows
+            behind => lit(c, behind, p, light),
+        }
+    }
+}
+
+/// `c` with the text colour in it exchanged for `light`. `c` may be the text colour itself or a shade of it: blended with
+/// the background (dimmed, disabled, fading in) or with the accent (under the pointer).
+fn lit(c: u32, behind: u32, p: &Pal, light: u32) -> u32 {
+    if contrast(p.text, behind) >= 3.0 || contrast(c, behind) >= 3.0 {
+        return c;
+    }
+    let from_bg = |v: u32| [0, 8, 16].map(|s| ((v >> s) & 255) as f32 - ((p.bg >> s) & 255) as f32);
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let (v, text, accent) = (from_bg(c), from_bg(p.text), from_bg(p.accent));
+    // v = a * text + b * accent, as near as it gets
+    let (tt, ta, aa) = (dot(text, text), dot(text, accent), dot(accent, accent));
+    let det = tt * aa - ta * ta;
+    let (a, b) = if tt < 1.0 {
+        (1.0, 0.0) // the text is the background
+    } else if det < 0.01 * tt * aa {
+        (dot(v, text) / tt, 0.0)
+    } else {
+        ((dot(v, text) * aa - dot(v, accent) * ta) / det, (dot(v, accent) * tt - dot(v, text) * ta) / det)
+    };
+    if (0..3).any(|i| (v[i] - a * text[i] - b * accent[i]).abs() > 6.0) {
+        return c; // a colour of its own
+    }
+    let a = a.clamp(0.0, 1.0);
+    [0, 8, 16].iter().fold(0, |out, &s| {
+        let ch = |v: u32| ((v >> s) & 255) as f32;
+        out | ((ch(c) + a * (ch(light) - ch(p.text))).round().clamp(0.0, 255.0) as u32) << s
+    })
+}
+
 /// The contrast of two colours as WCAG counts it: 1 (the same) to 21 (black and white); under 3 nothing is legible.
 fn contrast(a: u32, b: u32) -> f32 {
     let lin = |v: u32| match (v & 255) as f32 / 255.0 {
@@ -1588,6 +1653,31 @@ mod tests {
             }
         }
         assert!((contrast(0, 0xFF_FFFF) - 21.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn dark_text_on_a_dark_background_of_the_users_own_is_lit() {
+        let base = &PALS[ALL.iter().position(|&s| s == Style::Win11Light).unwrap()];
+        let mut o = [u32::MAX; 7];
+        o[0] = rgb(0, 0, 0);
+        let p = custom_pal(base, o);
+        let on = |c, behind| lit(c, behind, &p, base.bg);
+        // on the background, and on what is a little lighter: under the pointer, pressed
+        assert_eq!(on(p.text, p.bg), base.bg);
+        assert_eq!(on(p.text, p.hover), base.bg);
+        assert_eq!(on(p.text, p.active), base.bg);
+        assert!(contrast(on(p.dim, p.bg), p.bg) >= 4.5);
+        // a shade stays the same share of the text
+        let near = |a: u32, b: u32| [0, 8, 16].iter().all(|s| ((a >> s) & 255).abs_diff((b >> s) & 255) <= 6);
+        assert!(near(on(mix(p.bg, p.text, 0.3), p.bg), mix(p.bg, base.bg, 0.3)));
+        assert!(near(on(mix(p.text, p.accent, 0.5), p.bg), mix(base.bg, p.accent, 0.5)));
+        assert_eq!(on(p.bg, p.bg), p.bg);
+        // the text of the white cards, what can be read and colours of their own stay
+        assert_eq!(on(p.text, rgb(255, 255, 255)), p.text);
+        assert_eq!(on(mix(rgb(255, 255, 255), p.text, 0.05), rgb(255, 255, 255)), mix(rgb(255, 255, 255), p.text, 0.05));
+        assert_eq!(on(p.accent, p.bg), p.accent);
+        assert_eq!(on(BAD, p.bg), BAD);
+        assert_eq!(on(mix(p.bg, BAD, 0.2), p.bg), mix(p.bg, BAD, 0.2));
     }
 
     #[test]
