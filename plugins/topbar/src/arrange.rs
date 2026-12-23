@@ -5,8 +5,7 @@
 //! puts every window back exactly as it was, maximized ones included. The menu can also be rearranged while an
 //! undo is waiting; the undo stays for the arrangement it names until another is made or it is carried out.
 //!
-//! "Lock the taskbar" stops the bar's buttons from being dragged into a new order (the pins' Move left / right
-//! in their own menus follow it). It is a file like the snapping one (`topbar-lock.txt`), read once, written on
+//! "Lock the taskbar" stops the bar's buttons from being dragged into a new order. It is a file like the snapping one (`topbar-lock.txt`), read once, written on
 //! each change. The pure parts (the filter, the rectangles) sit here for the host's tests.
 
 use super::*;

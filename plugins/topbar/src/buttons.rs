@@ -420,7 +420,7 @@ pub(super) fn key_for_button(button: &Btn) -> Option<DragButton> {
     }
 }
 
-/// The pins' order after a drag, saved like the one Move left / right makes.
+/// Saves the pins' order after a drag.
 pub(super) fn save_button_order() {
     let pins = BUTTON_ORDER.with_borrow(|order| order.iter().filter_map(|key| match key { DragButton::Pin(path) => Some(path.clone()), _ => None }).collect());
     unsafe { write_pin_order(pins) };
