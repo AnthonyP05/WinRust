@@ -220,8 +220,9 @@ struct Span {
 enum Mode {
     /// ClearType on a solid background, whose alpha byte stays as it is.
     Solid,
-    /// Colour emoji on a solid background: they have no ClearType, so one picture tells all of it.
-    Emoji,
+    /// Colour emoji and the icon font's symbols on a solid background, without ClearType: emoji have none, and a symbol's
+    /// thin lines get red and blue edges from it. One picture tells all of it.
+    Picture,
     /// Grey smoothing on a see-through surface with premultiplied alpha (`premultiplied_scope`).
     SeeThrough,
 }
@@ -229,10 +230,10 @@ enum Mode {
 impl Mode {
     fn of(text: &str, premul: bool) -> Mode {
         // the flags (U+1F1E6...) are plain letters on Windows
-        let emoji = |c: char| matches!(c, '\u{1F300}'..='\u{1FAFF}' | '\u{200D}' | '\u{FE0F}');
+        let picture = |c: char| matches!(c, '\u{1F300}'..='\u{1FAFF}' | '\u{200D}' | '\u{FE0F}' | '\u{E000}'..='\u{F8FF}');
         match premul {
             true => Mode::SeeThrough,
-            false if text.chars().all(emoji) => Mode::Emoji,
+            false if text.chars().all(picture) => Mode::Picture,
             false => Mode::Solid,
         }
     }
@@ -952,7 +953,7 @@ mod tests {
     #[test]
     fn see_through_ink_changes_alpha_and_emoji_do_not() {
         let px = [0u32, 0x8040_2010];
-        for (mode, alpha) in [(Mode::SeeThrough, 0x80 + 0x40 * 127 / 255 + 1), (Mode::Emoji, 0x40)] {
+        for (mode, alpha) in [(Mode::SeeThrough, 0x80 + 0x40 * 127 / 255 + 1), (Mode::Picture, 0x40)] {
             let ink = Ink::read(&px, 2, 2, 1, (0, 0), mode);
             assert_eq!(ink.spans, [Span { x: 1, y: 0, len: 1 }]);
             let mut to = [0x4000_0000u32; 2];
@@ -962,9 +963,10 @@ mod tests {
     }
 
     #[test]
-    fn only_colour_emoji_take_the_one_picture_way() {
-        assert_eq!(Mode::of("\u{1F600}", false), Mode::Emoji);
-        assert_eq!(Mode::of("\u{1F469}\u{200D}\u{1F4BB}", false), Mode::Emoji);
+    fn colour_emoji_and_symbols_take_the_one_picture_way() {
+        assert_eq!(Mode::of("\u{1F600}", false), Mode::Picture);
+        assert_eq!(Mode::of("\u{1F469}\u{200D}\u{1F4BB}", false), Mode::Picture);
+        assert_eq!(Mode::of("\u{E721}", false), Mode::Picture); // the icon font's magnifier
         assert_eq!(Mode::of("a\u{1F600}", false), Mode::Solid);
         assert_eq!(Mode::of("\u{2192}", false), Mode::Solid); // an arrow
         assert_eq!(Mode::of("\u{1F600}", true), Mode::SeeThrough);

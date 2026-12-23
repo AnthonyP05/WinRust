@@ -5,7 +5,7 @@ The taskbar replacement. `main.rs` holds types, shared state, the window procedu
 | File under `src/` | What |
 |---|---|
 | `activate.rs` | bringing a window to the front, opening and closing apps. |
-| `alt_order.rs` | Alt+Tab order for the switcher |
+| `alt_order.rs` | Alt+Tab order for the switcher, and when the mouse picks in it |
 | `anim.rs` | easing, hover and press animation, the bar sliding in and out. |
 | `app_icon.rs` | The app-icon size rule, kept free of Windows calls so it can be tested on any host. |
 | `appmenu.rs` | the right click menu of a button and moving the bar between monitors. |

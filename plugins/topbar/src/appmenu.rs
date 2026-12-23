@@ -68,8 +68,6 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
         Admin,
         CopyPath,
         Pin,
-        Left,
-        Right,
         Start,
         Monitor,
         Close,
@@ -147,16 +145,6 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
     } else if !exe.is_empty() {
         items.push((fly::MItem::new(t!("Закрепить на панели", "Pin to the bar", ja: "バーに固定する", pt: "Fixar na barra", zh: "固定到任务栏", es: "Anclar a la barra", de: "An Leiste anheften", fr: "Épingler à la barre", tr: "Çubuğa sabitle", tw: "釘選到工作列")), A::Pin));
     }
-    if let Some(p) = pin.filter(|_| !lnk.is_empty()) {
-        let n = PINS.with_borrow(|p| p.len());
-        let movable = !crate::arrange::locked(); // locked: the pins stand where they stand
-        if p > 0 && movable {
-            items.push((fly::MItem::new(if vert() { t!("Выше", "Move up", ja: "上へ移動", pt: "Mover para cima", zh: "上移", es: "Mover arriba", de: "Nach oben", fr: "Déplacer vers le haut", tr: "Yukarı taşı", tw: "上移") } else { t!("Сдвинуть влево", "Move left", ja: "左へ移動", pt: "Mover para a esquerda", zh: "左移", es: "Mover a la izquierda", de: "Nach links verschieben", fr: "Déplacer vers la gauche", tr: "Sola taşı", tw: "左移") }), A::Left));
-        }
-        if p + 1 < n && movable {
-            items.push((fly::MItem::new(if vert() { t!("Ниже", "Move down", ja: "下へ移動", pt: "Mover para baixo", zh: "下移", es: "Mover abajo", de: "Nach unten", fr: "Déplacer vers le bas", tr: "Aşağı taşı", tw: "下移") } else { t!("Сдвинуть вправо", "Move right", ja: "右へ移動", pt: "Mover para a direita", zh: "右移", es: "Mover a la derecha", de: "Nach rechts verschieben", fr: "Déplacer vers la droite", tr: "Sağa taşı", tw: "右移") }), A::Right));
-        }
-    }
     if !launch.is_empty() {
         let s = fly::start_pinned(&launch);
         items.push((fly::MItem::new(if s { t!("Убрать из Пуска", "Remove from Start", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除", es: "Quitar de Inicio", de: "Aus Start entfernen", fr: "Retirer de Démarrer", tr: "Başlat'tan kaldır", tw: "從開始功能表移除") } else { t!("Добавить в Пуск", "Add to Start", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单", es: "Agregar a Inicio", de: "Zu Start hinzufügen", fr: "Ajouter à Démarrer", tr: "Başlat'a ekle", tw: "新增至開始功能表", ko: "시작 메뉴에 추가") }), A::Start));
@@ -218,21 +206,6 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
                     None => {}
                 }
                 refresh_buttons(); // the buttons hold indices into PINS: a stale one would index past the end on the next paint
-            }
-            Some(a @ (A::Left | A::Right)) => {
-                // by path again; the new order is saved and load_pins takes it
-                if let Some(p) = PINS.with_borrow(|p| p.iter().position(|x| wstr_of(&x.lnk) == lnk)) {
-                    let to = if matches!(a, A::Left) { p.wrapping_sub(1) } else { p + 1 };
-                    if PINS.with_borrow_mut(|v| (to < v.len()).then(|| v.swap(p, to))).is_some() {
-                        let pins: Vec<DragButton> = PINS.with_borrow(|v| v.iter().map(|p| DragButton::Pin(p.lnk.clone())).collect());
-                        BUTTON_ORDER.with_borrow_mut(|order| {
-                            let mut pins = pins.into_iter();
-                            for entry in order.iter_mut() { if matches!(entry, DragButton::Pin(_)) { if let Some(pin) = pins.next() { *entry = pin; } } }
-                        });
-                        save_pin_order();
-                        refresh_buttons();
-                    }
-                }
             }
             Some(A::Start) => fly::start_toggle(&launch),
             Some(A::Monitor) => wins.iter().for_each(|&w| next_monitor(w)),

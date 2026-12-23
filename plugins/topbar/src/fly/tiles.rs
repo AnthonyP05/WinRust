@@ -9,8 +9,8 @@ pub(super) fn size(k: Kind) -> (i32, i32) {
         Kind::Quick => (360, sl_top() + 44 * sliders() + OUTPUT_H + 12 + (MEDIA_H - 8) + 12 + 48),
         Kind::Cal if CAL_MINI.get() => (mz(CAL_W), mz(CAL_H)), // the month alone, from the island's date
         Kind::Cal => (CAL_W, CAL_H + REM_H + NOTES_H),
-        Kind::Wifi => (360, wifi_rows().2),
-        Kind::Bt => (360, bt_rows().2),
+        Kind::Wifi => (360, grown(wifi_rows().2)),
+        Kind::Bt => (360, grown(bt_rows().2)),
         Kind::Start => (start_w(), start_h()),
         Kind::Menu => (mw(), menu_rows().1),
     }
@@ -23,6 +23,7 @@ pub(super) struct TileCaps {
     pub airplane: bool,
     pub hotspot: bool,
     pub vpn: bool,
+    pub dnd: bool,
 }
 
 pub(super) fn tile_caps() -> TileCaps {
@@ -33,6 +34,8 @@ pub(super) fn tile_caps() -> TileCaps {
         hotspot: crate::quick::has_hotspot(),
         // not on the glass panel: its row of round switches has room for five
         vpn: crate::quick::has_vpn() && !crate::mac(),
+        // the pop-ups are the bar's own; where Explorer is the shell they are Windows', and not the bar's to hold back
+        dnd: !crate::SHELL_EXPLORER.load(Relaxed),
     }
 }
 
@@ -42,6 +45,7 @@ pub(super) fn visible_order(order: [u8; TILES as usize], caps: TileCaps) -> Vec<
         0 => caps.wifi,
         1 => caps.bluetooth,
         2 => caps.airplane,
+        5 => caps.dnd,
         6 => caps.hotspot,
         9 => caps.vpn,
         _ => true,
@@ -91,12 +95,23 @@ const Q_ROUND: (i32, i32) = (76, 80);
 const Q_ROUND_Y: i32 = QM + 2 * (60 + 8) + 2;
 const Q_OUT: i32 = 40; // the sound output's row under the volume slider
 /// The order when nothing was moved: Wi-Fi, Bluetooth, the hotspot and airplane mode wide; then energy saver, night
-/// light, accessibility, live captions and projecting.
+/// light, accessibility, do not disturb and projecting.
 const Q_ORDER: [u8; TILES as usize] = [0, 1, 6, 2, 4, 7, 3, 5, 8, 9];
 
 /// The sound output's capsule in the glass panel: `y` is the top of its row, right under the volume slider.
 pub(super) fn out_row(w: i32, y: i32) -> RECT {
     r(QM, y + 2, w - QM, y + 2 + 32)
+}
+
+/// The foot of quick settings, right of the battery: the input language, and the gear where it is switched on.
+pub(super) fn foot_rects(w: i32, h: i32) -> Vec<(RECT, Act)> {
+    let (gear, battery) = (crate::opt(crate::Opt::QuickGear) != 0, BAT.get().0 >= 0);
+    let (m, b, bat_w) = if crate::mac() { (QM, h - QM, 94) } else { (16, h - 12, 86) }; // the margin, where the row ends, the battery's width
+    let mut v = vec![(r(if battery { m + bat_w + 8 } else { m }, b - 36, if gear { w - m - 44 } else { w - m }, b), Act::Lang)];
+    if gear {
+        v.push((r(w - m - 36, b - 36, w - m, b), Act::Settings("ms-settings:")));
+    }
+    v
 }
 
 /// The first slider's row.

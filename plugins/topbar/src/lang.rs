@@ -137,16 +137,19 @@ fn lang_short_of(lang: u32) -> String {
     if s == "ENU" { "ENG".into() } else { s }
 }
 
+/// A language's name, as Windows writes it: "English (United States)".
+unsafe fn language_name(lang: u32) -> String {
+    let mut b = [0u16; 96];
+    let n = GetLocaleInfoW(lang, 2, b.as_mut_ptr(), 96).max(1) as usize - 1; // LOCALE_SLOCALIZEDDISPLAYNAME
+    String::from_utf16_lossy(&b[..n])
+}
+
 /// Keyboard layout name and its short tag ("ROP", "ITA", …).
 pub(crate) unsafe fn layout_names(k: HKL) -> (String, String) {
     let bits = k as usize as u32;
     let lang = bits & 0xffff;
     let lang_short = lang_short_of(lang);
-    let get_lang_name = || {
-        let mut b = [0u16; 96];
-        let n = GetLocaleInfoW(lang, 2, b.as_mut_ptr(), 96).max(1) as usize - 1; // LOCALE_SLOCALIZEDDISPLAYNAME
-        String::from_utf16_lossy(&b[..n])
-    };
+    let get_lang_name = || language_name(lang);
     match klid_of(bits) {
         Some(id) => {
             let name = layout_label(&id).unwrap_or_else(get_lang_name);
@@ -242,8 +245,16 @@ unsafe extern "system" fn menu_pick_tick(bar: HWND, _: u32, _: usize, _: u32) {
     refresh_lang();
 }
 
-/// The input language picker above the language button.
-pub(crate) unsafe fn lang_menu(bar: HWND) {
+/// The input language of the app in front, with its layout: "English (United States) · US".
+pub(crate) unsafe fn app_language() -> String {
+    let (_, (layout, tip)) = choices(false);
+    let keys = tip.map_or_else(|| layout_names(layout).0, |tip| tip.name());
+    let lang = language_name(layout as usize as u32 & 0xffff);
+    if lang.is_empty() || lang == keys { keys } else { format!("{lang} · {keys}") }
+}
+
+/// The input language picker, centred on screen x `cx`: above the bar's language button, or where quick settings was clicked.
+pub(crate) unsafe fn lang_menu(bar: HWND, cx: i32) {
     let target = MenuTarget::capture();
     let (list, cur) = choices(false);
     let mut items: Vec<fly::MItem> = list.iter().map(|&k| {
@@ -252,7 +263,7 @@ pub(crate) unsafe fn lang_menu(bar: HWND) {
     }).collect();
     items.push(fly::MItem::new(t!("Параметры клавиатуры", "Keyboard settings", ja: "キーボード設定", pt: "Configurações do teclado", zh: "键盘设置", es: "Configuración del teclado", fr: "Paramètres du clavier", tw: "鍵盤設定")).sep());
     let head = (null_mut(), "\u{E775}", t!("Язык ввода", "Input language", ja: "入力言語", pt: "Idioma de entrada", zh: "输入语言", es: "Idioma de entrada", de: "Eingabesprache", fr: "Langue de saisie", tr: "Giriş dili", tw: "輸入語言").to_string(), t!("Win+Пробел — следующий", "Win+Space — next one", ja: "Win+Space — 次の言語", pt: "Win+Espaço — o próximo", zh: "Win+Space — 下一个", es: "Win+Espacio — el siguiente", de: "Win+Leertaste — nächste", fr: "Win+Espace — suivante", tr: "Win+Space - sonraki dil", tw: "Win+Space — 下一個").to_string());
-    fly::menu(tip_cx(&bar_layout(bar), LANG), Some(head), items, move |i| match list.get(i) {
+    fly::menu(cx, Some(head), items, move |i| match list.get(i) {
         Some(&k) => queue_menu_pick(bar, target, k),
         None if winrust_common::settings::explorer_shell() => open(&wide("ms-settings:keyboard-advanced")),
         // without Explorer the page needs the shell borrowed and could open a file window instead (#328): the classic
@@ -444,8 +455,15 @@ fn a_single_layout_is_not_watched() {
     assert_eq!(look_every(true, 1), Some(80));
 }
 
-/// A look at the keyboard layout: the worker is asked (it reads the registry) only when there can be something new.
+/// A look at the keyboard layout: the worker is asked (it reads the registry) only when there can be something new, and
+/// nobody at all while the bar shows no label: quick settings reads the language as it opens.
 pub(crate) unsafe fn poll_lang(bar: HWND) {
+    if opt(Opt::BarLang) == 0 && !mac_dock() {
+        if LANG_EVERY.take().is_some() {
+            KillTimer(bar, LANG_TIMER);
+        }
+        return;
+    }
     let target = lang_target();
     let layout = GetKeyboardLayout(GetWindowThreadProcessId(target, null_mut()));
     if label_may_change((target as isize, layout as isize), LANG_SOURCE.get()) {

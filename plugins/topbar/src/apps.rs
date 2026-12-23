@@ -757,11 +757,6 @@ pub(super) fn pin_order_file() -> PathBuf {
     appdata_file("topbar-pin-order.txt")
 }
 
-/// The pins' current order, after Move left / right.
-pub(super) unsafe fn save_pin_order() {
-    write_pin_order(PINS.with_borrow(|p| p.iter().map(|x| x.lnk.clone()).collect()));
-}
-
 /// Saves these shortcuts as the pins' order, one line each (`order_line`). Takes copies: nothing of the bar's is borrowed
 /// while the shell reads the shortcuts.
 pub(super) unsafe fn write_pin_order(lnks: Vec<Vec<u16>>) {

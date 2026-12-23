@@ -497,6 +497,16 @@ pub(crate) unsafe fn back_buffer(wdc: HDC, w: i32, h: i32, per_pixel: bool) -> (
     (bmp, bits as *mut u32)
 }
 
+/// The bar as it was drawn last: its dots, width and height.
+#[cfg(test)]
+pub(super) unsafe fn last_frame() -> (Vec<u32>, i32, i32) {
+    GdiFlush();
+    let f = FRAME.with(Cell::get);
+    let mut dots = vec![0u32; (f.w * f.h) as usize];
+    assert_eq!(GetBitmapBits(f.bmp, dots.len() as i32 * 4, dots.as_mut_ptr() as _), dots.len() as i32 * 4);
+    (dots, f.w, f.h)
+}
+
 /// Reuses the bar's offscreen back buffer across paints, reallocating only when size or alpha mode changes. It is always in
 /// this program's own memory (a CreateCompatibleBitmap is on the graphics card, and GDI+ and the texts would read every
 /// rectangle back from there); `dib`: its pixels are returned too, for the painters that work on them.
@@ -779,10 +789,10 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             if labeled {
                 let isz = (icon_px().min(labeled_icon_cap()).min((bot - top - sc(8)).max(sc(12))) as f32 * (1.0 - 0.10 * tp)) as i32;
                 let ix = x + sc(8);
-                task_icon(dc, ic, ix, mid - isz / 2 - sc(1) - (sc(1) as f32 * th) as i32, isz, att, &b.wins);
+                task_icon(dc, ic, ix, mid - isz / 2 - (sc(1) as f32 * th) as i32, isz, att, &b.wins);
                 let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
                 let tc = if act || att { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
-                text(dc, &b.title, RECT { left: ix + isz + sc(6), top, right: x + bw - sc(8), bottom: bot - sc(2) }, tc, DT_LEFT);
+                text(dc, &b.title, RECT { left: ix + isz + sc(6), top, right: x + bw - sc(8), bottom: bot }, tc, DT_LEFT);
                 let pw = sc(8) + (sc(16) as f32 * ta) as i32;
                 let py = bot - sc(4);
                 let col = if act || att { pal().accent } else if min { mix(pal().dim, pal().bg, 0.45) } else { pal().dim };
@@ -790,7 +800,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             } else {
                 // squeezes a little on click, lifts a pixel on hover; the size itself never changes
                 let isz = (icon_px().min(bw - sc(6)).min(bot - top - sc(4)) as f32 * (1.0 - 0.10 * tp)) as i32;
-                task_icon(dc, ic, x + (bw - isz) / 2, mid - isz / 2 - sc(2) - (sc(1) as f32 * th) as i32, isz, att, &b.wins);
+                task_icon(dc, ic, x + (bw - isz) / 2, mid - isz / 2 - icon_lift(bot - top) - (sc(1) as f32 * th) as i32, isz, att, &b.wins);
                 if !b.wins.is_empty() {
                     let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
                     let pw = sc(6) + (sc(12) as f32 * ta) as i32; // the running-app pill stretches when its window is active
@@ -924,19 +934,22 @@ pub(super) unsafe fn paint(hwnd: HWND) {
 }
 
 /// Use the same scaled size on each bar without changing hit targets.
-pub(super) fn navigation_px(r: RECT) -> Option<i32> {
-    app_icon::navigation_px(opt(Opt::NavigationIconPx), display_scale(), (r.right - r.left).min(r.bottom - r.top))
+pub(super) fn navigation_px(r: RECT) -> i32 {
+    app_icon::navigation_px(opt(Opt::NavigationIconPx), icon_px(), i18n::style::icon_size(), display_scale(), (r.right - r.left).min(r.bottom - r.top))
+}
+
+/// How far above the middle of a button, `cell` px high, its picture stands: Start, Search and the rest stand level with
+/// the app icons. On a side bar the line of a running app is beside the icon.
+pub(super) fn icon_lift(cell: i32) -> i32 {
+    if vert() { 0 } else { app_icon::lift(icon_px().min(cell - sc(4)), cell, display_scale()) }
 }
 
 pub(super) unsafe fn start_logo(dc: HDC, r: RECT, hover: f32, press: f32) {
-    let (cx, mid) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    let (cx, mid) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2 - icon_lift(r.bottom - r.top));
     let g = sc(1).max(1);
-    let size = navigation_px(r);
-    let tile = app_icon::start_tile(size, g, icon_sc(8));
-    let mut t = (tile as f32 * (1.0 + 0.12 * hover) * (1.0 - 0.2 * press)) as i32;
-    if size.is_some() {
-        t = t.clamp(1, ((r.right - r.left).min(r.bottom - r.top) / 2 - g).max(1));
-    }
+    let tile = app_icon::start_tile(navigation_px(r), g);
+    let room = ((r.right - r.left).min(r.bottom - r.top) / 2 - g).max(1);
+    let t = ((tile as f32 * (1.0 + 0.12 * hover) * (1.0 - 0.2 * press)) as i32).clamp(1, room);
     let tint = [mix(pal().accent, pal().text, 0.35), mix(pal().accent, pal().text, 0.15), mix(pal().accent, pal().text, 0.15), pal().accent];
     for (k, (dx, dy)) in [(-1, -1), (0, -1), (-1, 0), (0, 0)].into_iter().enumerate() {
         let (px, py) = (cx + if dx < 0 { -t - g } else { g }, mid + if dy < 0 { -t - g } else { g });
@@ -989,13 +1002,7 @@ mod tests {
             let button = |wins: Vec<HWND>| Btn { pin: None, wins, icon: LoadIconW(null_mut(), IDI_APPLICATION), mon: 0, title: String::new() };
             BTNS.set(vec![button(vec![]), button(vec![a]), button(vec![b]), button(vec![c])]);
             PRIMARY_N.set(4);
-            let picture = || {
-                GdiFlush();
-                let f = FRAME.with(Cell::get);
-                let mut px = vec![0u32; (f.w * f.h) as usize];
-                assert_eq!(GetBitmapBits(f.bmp, px.len() as i32 * 4, px.as_mut_ptr() as _), px.len() as i32 * 4);
-                px
-            };
+            let picture = || last_frame().0;
             InvalidateRect(bar, null(), 0);
             paint(bar);
             let before = picture();

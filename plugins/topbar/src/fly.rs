@@ -63,8 +63,9 @@ enum Act {
     BtOff(usize),
     Net(usize),
     NetOff(usize), // Disconnect of network i (shown on the connected row's hover)
-    Ctx(u8), // an item of the Wi-Fi panel's right-click menu
+    Ctx(u8), // an item of the panel's right-click menu
     Settings(&'static str),
+    Lang, // quick settings' foot: the input language and its list
     Menu(u8),
     MenuClose(u8), // the × of a closable menu row
     MenuHead, // the menu's header when the caller gave it an action (#713)
@@ -88,7 +89,6 @@ enum Act {
     PowerNo,     // ...and no
     Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
     Keyboard,   // the on-screen keyboard button in the Start search field
-    Store,      // the mod store banner, always at the top of Start
     Fav(usize), // a favourite of Start's quick access row (macOS style): index into APPS
     Link(u8),   // a place or a tool at the right of Start (macOS style): index into START_LINKS
 }
@@ -135,6 +135,7 @@ const WM_APP_APPS: u32 = WM_APP + 21;
 
 /// Start's height below its app list: the gap and the power buttons.
 const START_FOOT: i32 = 112;
+const WIFI_KNOB: i32 = 1_500_000; // the glide (`hv`) of the switch in the list of networks
 const GRID_COLS: usize = 6;
 const GRID_H: i32 = 82;
 
@@ -150,14 +151,16 @@ thread_local! {
     static REM_TEXT: RefCell<String> = const { RefCell::new(String::new()) }; // the reminder being typed
     static REM_PAST: Cell<bool> = const { Cell::new(false) }; // the last Add was refused: that time has passed
     static NETS: RefCell<Vec<Net>> = const { RefCell::new(Vec::new()) };
+    static PLACES: RefCell<Vec<Place>> = const { RefCell::new(Vec::new()) }; // where each network in reach stands in the list
     static CONN: RefCell<Option<Conn>> = const { RefCell::new(None) };
     static NO_ACCESS: Cell<bool> = const { Cell::new(false) };
+    static WIFI_ON: Cell<bool> = const { Cell::new(true) }; // the list's switch as last seen: shown until the first reply
     static NET_READY: Cell<bool> = const { Cell::new(false) };
     static BRIGHT: Cell<i32> = const { Cell::new(-1) }; // -1 = no controllable display
     static PASS: RefCell<Option<(usize, String)>> = const { RefCell::new(None) };
     static NOTE: RefCell<String> = const { RefCell::new(String::new()) };
     static CONNECTING: RefCell<Option<(String, u64)>> = const { RefCell::new(None) }; // the network being joined and since when: its row animates
-    static CTX: RefCell<Option<(String, i32, i32, u64)>> = const { RefCell::new(None) }; // Wi-Fi right-click menu: network (by name: the list reorders), x, y (px), opened at
+    static CTX: RefCell<Option<Ctx>> = const { RefCell::new(None) }; // the open panel's right-click menu
     static QUERY: RefCell<String> = const { RefCell::new(String::new()) };
     static QUERY_GEN: Cell<u64> = const { Cell::new(0) };
     static PINNED_GEN: Cell<u64> = const { Cell::new(0) };
@@ -176,6 +179,7 @@ thread_local! {
     static CAL_MINI: Cell<bool> = const { Cell::new(false) }; // the calendar shows the month alone (opened from the island's date)
     static CONFIRM: Cell<i32> = const { Cell::new(-1) }; // 0..4 (the power index) while Start asks "really?", else -1
     static FIN: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // where the open flyout rests
+    static GROW: Cell<Option<Grow>> = const { Cell::new(None) }; // the open list on its way to another height
     static FIN_TOP: Cell<bool> = const { Cell::new(false) }; // fixed top rather than fixed bottom on resize
     static ICON_WAIT: Cell<bool> = const { Cell::new(false) }; // ICON_TIMER runs on the open panel
     static T0: Cell<u64> = const { Cell::new(0) }; // when it started opening
@@ -187,6 +191,7 @@ thread_local! {
     static NET_READ: RefCell<ReadSlot<NetworkSnapshot>> = const { RefCell::new(ReadSlot::new()) };
     static QUICK_READ: RefCell<ReadSlot<QuickState>> = const { RefCell::new(ReadSlot::new()) };
     static BRIGHT_READ: RefCell<ReadSlot<i32>> = const { RefCell::new(ReadSlot::new()) };
+    static QUICK_LANG: RefCell<String> = const { RefCell::new(String::new()) }; // the input language as the panel opened: nothing changes it but this panel's own list
     static QUICK_CACHE: Cell<QuickState> = const { Cell::new(QuickState { access: false, saver: false, night_light: None, night_k: 0 }) };
     static BT_DEVS: RefCell<Vec<BtDev>> = const { RefCell::new(Vec::new()) };
     static BT_ON: Cell<Option<bool>> = const { Cell::new(None) };
@@ -379,6 +384,13 @@ pub fn note(s: &str) {
 static EXE_GEN: AtomicU64 = AtomicU64::new(0);
 static LOOSE_WORK: OnceLock<(Mutex<Option<(u64, String, isize)>>, Condvar)> = OnceLock::new();
 
+/// A network's place in the Wi-Fi list.
+struct Place {
+    ssid: String,
+    q: i32, // the signal it is sorted by
+    shown: Option<u64>, // its row fades in from this moment
+}
+
 struct NetworkSnapshot {
     nets: Vec<Net>,
     conn: Option<Conn>,
@@ -432,9 +444,6 @@ const SL_PCT_W: i32 = 46; // room at the right end of a slider row for its perce
 const OUTPUT_H: i32 = 36;
 const MEDIA_H: i32 = 68; // the player card (and its gap) under the sliders
 
-const CTX_W: i32 = 196; // right-click menu width, logical px
-const CTX_ROW: i32 = 34;
-
 /// Start's foot shows the question that follows a power button instead of the buttons (the macOS style arms them instead).
 fn asks_power() -> bool {
     CONFIRM.get() >= 0 && !crate::mac()
@@ -487,7 +496,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 v.push((r(QM, y + 4, QM + 32, y + 36), Act::Mute));
                 v.push((row(y), Act::VolSlide));
                 v.push((out_row(w, y + 44), Act::Outputs));
-                v.push((r(w - QM - 36, h - QM - 36, w - QM, h - QM), Act::Settings("ms-settings:")));
+                v.extend(foot_rects(w, h));
                 return v;
             }
             let mut y = sl_top();
@@ -499,7 +508,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             v.push((r(64, y, w - 64, y + 40), Act::VolSlide));
             v.push((r(w - 60, y, w - 24, y + 40), Act::Mixer));
             v.push((r(24, y + 44, w - 24, y + 44 + OUTPUT_H), Act::Outputs));
-            v.push((r(w - 54, h - 50, w - 14, h - 10), Act::Settings("ms-settings:")));
+            v.extend(foot_rects(w, h));
             v
         }
         Kind::Cal => {
@@ -621,9 +630,6 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 }
                 nodes_v
             };
-            if store_on() {
-                v.push((r(20, 66, w - 20, 118), Act::Store));
-            }
             if crate::mac() {
                 v.push((r(12, h - 54, (w - 16 - power_order().len() as i32 * 44 - 12).min(12 + 220), h - 10), Act::Settings("ms-settings:yourinfo"))); // who is signed in
             }
@@ -654,6 +660,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                     }
                 }
             }
+            v.extend(ctx_rects()); // last: on top of everything
             v
         }
     }
@@ -685,11 +692,12 @@ pub struct MItem {
     pub sep: bool,
     pub close: bool, // a window's row: a × on hover (and a middle click) closes that window only (#401)
     pub head: bool,  // a section caption (a jump list's "Tasks"): small dim text, not clickable
+    pub off: bool,   // greyed: nothing to do here (only the panels' right-click menus have such rows)
 }
 
 impl MItem {
     pub fn new(label: impl Into<String>) -> Self {
-        MItem { icon: null_mut(), label: label.into(), hint: "".into(), on: false, danger: false, sep: false, close: false, head: false }
+        MItem { icon: null_mut(), label: label.into(), hint: "".into(), on: false, danger: false, sep: false, close: false, head: false, off: false }
     }
     pub fn head(label: impl Into<String>) -> Self {
         MItem { head: true, ..MItem::new(label) }
@@ -753,6 +761,7 @@ pub fn close() {
         close_pin_group(h, true);
         cancel_pin_drag(true);
     }
+    CTX.set(None);
     match FLY.replace(None) {
         Some(Kind::Start) => start_changed(),
         Some(Kind::Menu) => { MPICK.take(); } // release a pin's shell context menu even on dismissal
@@ -1022,8 +1031,47 @@ unsafe fn place_menu(cx: i32, bar: RECT, top: bool) {
     settle(x, y, w, h);
 }
 
-/// Preserve the monitor and the edge the flyout was attached to, including during its slide-in.
+/// A list's panel (networks, Bluetooth) that glides to the height its rows need, in logical px.
+#[derive(Clone, Copy)]
+struct Grow {
+    since: u64,
+    from: i32,
+    to: i32,
+    h: i32, // now
+}
+
+const GROW_MS: f32 = 200.0;
+
+/// The height of a list's panel that needs `to`: on its way there while it grows.
+fn grown(to: i32) -> i32 {
+    GROW.get().filter(|g| g.to == to).map_or(to, |g| g.h)
+}
+
+/// The open panel `hw` takes the height its contents need now; a list of networks or devices glides there.
 unsafe fn resize_state_panel(hw: HWND, k: Kind) {
+    let mut r: RECT = zeroed();
+    if matches!(k, Kind::Wifi | Kind::Bt) && !crate::mac() && winrust_common::motion::enabled() && GetClientRect(hw, &mut r) != 0 {
+        let (from, to) = ((r.bottom as f32 / SCALE.get()).round() as i32, size(k).1);
+        // `size` gives the way's present height while the goal is the same: only a new goal starts anew
+        if from != to {
+            GROW.set(Some(Grow { since: now_ms(), from, to, h: from }));
+        }
+        return;
+    }
+    fit_panel(hw, k);
+}
+
+/// The next step of a panel that grows.
+unsafe fn grow_step(hw: HWND, k: Kind) {
+    let Some(mut g) = GROW.get() else { return };
+    let t = (now_ms().saturating_sub(g.since) as f32 / GROW_MS).min(1.0);
+    g.h = g.from + ((g.to - g.from) as f32 * (1.0 - (1.0 - t).powi(3))).round() as i32;
+    GROW.set((t < 1.0).then_some(g));
+    fit_panel(hw, k);
+}
+
+/// Preserve the monitor and the edge the flyout was attached to, including during its slide-in.
+unsafe fn fit_panel(hw: HWND, k: Kind) {
     let (w, h) = (sc(size(k).0), sc(size(k).1));
     let mut r: RECT = zeroed();
     if GetClientRect(hw, &mut r) == 0 || (r.right, r.bottom) == (w, h) { return; }
@@ -1150,9 +1198,11 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
             Kind::Wifi => {
                 // Until the first reply, do not offer an adapter/network from a previous opening.
                 NETS.set(Vec::new());
+                PLACES.set(Vec::new());
                 CONN.set(None);
                 NO_ACCESS.set(false);
                 NET_READY.set(false);
+                HV.with_borrow_mut(|m| m.insert(WIFI_KNOB, (WIFI_ON.get() as u8 as f32, now_ms()))); // the knob is where it was, it does not come over
             }
             Kind::Bt => {
                 BT_DEVS.set(Vec::new());
@@ -1165,6 +1215,7 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
             }
             Kind::Quick => {
                 read_volume();
+                QUICK_LANG.set(crate::app_language());
                 // a refusal that came back after the last panel closed is old news: do not open Settings for it now
                 crate::quick::take_radio_denied();
                 crate::quick::refresh();
@@ -1256,6 +1307,7 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
             FIN_TOP.set(at_top());
             T0.set(now_ms());
             ICON_WAIT.set(false);
+            GROW.set(None);
             if !glass {
                 SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
             }
@@ -1438,10 +1490,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         Act::WifiSwitch => wifi_radio(WIFI.get() < 0 && NETS.with_borrow(|n| n.is_empty())),
         Act::Tile(i) => match i {
             0 => wifi_radio(WIFI.get() < 0),
-            5 => {
-                close();
-                keys(&[VK_LWIN, VK_CONTROL, b'L' as u16]); // live captions
-            }
+            5 => crate::quick::set_dnd(!crate::quick::dnd()),
             1 => match crate::quick::bluetooth() {
                 Some(on) => crate::quick::set(false, !on),
                 None => {
@@ -1564,17 +1613,15 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             open(&wide(u));
             close();
         }
+        Act::Lang => {
+            let mut pt: POINT = zeroed();
+            GetCursorPos(&mut pt);
+            crate::lang_menu(BAR.load(Relaxed) as HWND, pt.x);
+        }
         Act::Keyboard => touch_keyboard(), // the panel stays open: the keys go to its search field
         Act::Link(i) => {
             link_go(i as usize);
             close();
-        }
-        Act::Store => {
-            if open_store() {
-                close();
-            } else {
-                note(t!("Магазин модов работает вместе с поиском rust-search: установите его в WinRust", "The mod store comes with rust-search: install it from WinRust", ja: "MOD ストアは rust-search と一緒に動作します: WinRust でインストールしてください", pt: "A loja de mods vem com o rust-search: instale-o pela WinRust", zh: "模组商店需要 rust-search：请在 WinRust 中安装", es: "La tienda de mods viene con rust-search: instálalo desde WinRust", de: "Der Mod-Store gehört zu rust-search: Installieren Sie es über WinRust", fr: "La boutique de mods est fournie avec rust-search : installez-le depuis WinRust", tr: "Mod mağazası rust-search ile gelir; WinRust üzerinden yükle", tw: "模組商店隨附於 rust-search：請從 WinRust 安裝"));
-            }
         }
         Act::CalPrev | Act::CalNext => {
             let (mut y, mut m) = CAL.get();
@@ -1630,24 +1677,35 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             networks_changed();
         }
         Act::Ctx(j) => {
-            let Some((ssid, ..)) = CTX.take() else { return };
-            match ctx_items(&ssid).get(j as usize).map(|i| i.1) {
-                Some(0) => {
-                    if let Some(i) = NETS.with_borrow(|n| n.iter().position(|n| n.ssid == ssid)) {
-                        run_act(Act::Net(i), rect, x);
-                    }
-                }
-                Some(1) => {
-                    if let Some(i) = NETS.with_borrow(|n| n.iter().position(|n| n.ssid == ssid)) {
-                        run_act(Act::NetOff(i), rect, x);
-                    }
-                }
-                Some(2) => forget(&ssid),
-                Some(3) => {
+            if CTX.with_borrow(|c| c.as_ref().is_none_or(|c| c.off(j as usize))) {
+                return;
+            }
+            let Some(Ctx { of, items, admin, .. }) = CTX.take() else { return };
+            let net = || NETS.with_borrow(|n| n.iter().position(|n| n.ssid == of));
+            match items[j as usize].1 {
+                Do::Connect => if let Some(i) = net() { run_act(Act::Net(i), rect, x) },
+                Do::Disconnect => if let Some(i) = net() { run_act(Act::NetOff(i), rect, x) },
+                Do::Forget => forget(&of),
+                Do::Known => {
                     open(&wide("ms-settings:network-wifisettings"));
                     close();
                 }
-                _ => {}
+                what @ (Do::Open | Do::Launch) => {
+                    // by path: the app list may have been reloaded while the menu was open, so the old index can be another app
+                    let at = (what == Do::Open).then(|| lock_apps().iter().position(|a| a.path_str.eq_ignore_ascii_case(&of))).flatten();
+                    if let Some(ai) = at {
+                        run_act(Act::Fav(ai), rect, x); // opens it and closes Start
+                    } else {
+                        launch_path(&of);
+                        close();
+                    }
+                }
+                Do::Admin => if let Some(admin) = admin { admin.launch() },
+                Do::Reveal => {
+                    winrust_common::reveal(&of);
+                    close();
+                }
+                Do::Pin => start_toggle(&of), // stays open, the list just changed
             }
         }
         Act::App(i) => {
@@ -1864,7 +1922,10 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         WM_DROPFILES => on_files(hw, wp as HDROP),
         WM_TIMER if wp == 2 => {
-            InvalidateRect(hw, null(), 0);
+            let grows = GROW.get().is_some();
+            grow_step(hw, k);
+            // the new size and what is in it in one go
+            RedrawWindow(hw, null(), null_mut(), if grows { RDW_INVALIDATE | RDW_UPDATENOW } else { RDW_INVALIDATE });
         }
         WM_TIMER if wp == CARET_TIMER_ID => {
             CARET_ON.set(!CARET_ON.get());
@@ -1931,7 +1992,8 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     InvalidateRect(hw, null(), 0);
                 }
             } else if !PIN_DRAG.get().is_some_and(|d| d.active) && now_ms().saturating_sub(T0.get()) >= 220 {
-                let o = act_at(k, x, y).map(|a| a.1);
+                // under an open menu nothing else lights up
+                let o = act_at(k, x, y).map(|a| a.1).filter(|a| matches!(a, Act::Ctx(_)) || CTX.with_borrow(|c| c.is_none()));
                 if OVER.replace(o) != o {
                     InvalidateRect(hw, null(), 0);
                 }
@@ -1962,7 +2024,12 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
         }
         WM_RBUTTONUP => {
-            match (k, act_at(k, x, y)) {
+            let hit = act_at(k, x, y);
+            if matches!(hit, Some((_, Act::Ctx(_)))) {
+                return 0;
+            }
+            CTX.set(None); // a click beside the open menu closes it, or opens the one of what is there
+            match (k, hit) {
                 (Kind::Start, Some((_, Act::App(i)))) => app_menu(hw, i, x, y),
                 (Kind::Start, Some((_, Act::Fav(ai)))) => app_menu_of(hw, ai, x, y), // a tile has the menu of its app
                 (Kind::Start, Some((_, Act::PinItem(idx)))) => {
@@ -2004,10 +2071,8 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 (Kind::Wifi, Some((_, Act::Net(_) | Act::NetOff(_)))) if PASS.with_borrow(|p| p.is_none()) => {
                     let i = if let Some((_, Act::Net(i) | Act::NetOff(i))) = act_at(k, x, y) { i } else { NETS.with_borrow(|n| n.iter().position(|n| n.connected)).unwrap_or(0) };
                     if let Some(ssid) = NETS.with_borrow(|n| n.get(i).map(|n| n.ssid.clone())) {
-                        // keep the menu inside the panel
-                        let (pw, ph) = (sc(size(k).0), sc(size(k).1));
-                        let mh = sc(12 + CTX_ROW * ctx_items(&ssid).len() as i32);
-                        CTX.set(Some((ssid, x.min(pw - sc(CTX_W) - sc(8)).max(sc(8)), y.min(ph - mh - sc(8)).max(sc(8)), now_ms())));
+                        let items = net_items(&ssid);
+                        open_ctx(hw, ssid, (x, y), items, None);
                     }
                 }
                 _ => {}
@@ -2062,6 +2127,9 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         WM_MOUSEWHEEL => {
             if k == Kind::Start {
+                if CTX.take().is_some() {
+                    InvalidateRect(hw, null(), 0); // what it belongs to scrolls away
+                }
                 let up = (wp >> 16) as i16 > 0;
                 if crate::mac() {
                     let st = if grid() { GRID_COLS } else { 2 };
@@ -2124,10 +2192,10 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_KEYDOWN if wp as u16 == VK_ESCAPE => {
             if k == Kind::Cal && REM_TEXT.with_borrow(|t| !t.is_empty()) {
                 REM_TEXT.set(String::new()); // Esc clears the field first, the next one closes
+            } else if CTX.take().is_some() {
+                // the menu alone closes
             } else if k == Kind::Start && OPEN_PIN_GROUP.get().is_some() {
                 close_pin_group(hw, false); // Esc closes the group pop-up (and cancels any rename)
-            } else if CTX.with_borrow(|c| c.is_some()) {
-                CTX.set(None);
             } else if PASS.with_borrow(|p| p.is_some()) {
                 PASS.set(None);
             } else if k == Kind::Start && QUERY.with_borrow(|q| !q.is_empty()) {
@@ -2144,6 +2212,10 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
             InvalidateRect(hw, null(), 0);
             repaint_bar();
+        }
+        WM_KEYDOWN if matches!(wp as u16, VK_DOWN | VK_UP) && CTX.with_borrow(|c| c.is_some()) => {
+            OVER.set(ctx_step(wp as u16 == VK_DOWN));
+            InvalidateRect(hw, null(), 0);
         }
         WM_KEYDOWN if k == Kind::Start && GROUP_RENAME.with_borrow(|r| r.is_some()) => {
             if handle_group_rename_key(hw, wp) {
@@ -2194,7 +2266,18 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             let c = wp as u32;
             if c == 27 {
                 return 0; // handled in WM_KEYDOWN(VK_ESCAPE)
-            } else if k == Kind::Cal && !CAL_MINI.get() {
+            }
+            if c == 13 && CTX.with_borrow(|c| c.is_some()) {
+                if let Some(a @ Act::Ctx(_)) = OVER.get() {
+                    run_act(a, zeroed(), 0);
+                }
+                if FLY.get().is_some() {
+                    InvalidateRect(hw, null(), 0);
+                }
+                return 0;
+            }
+            CTX.set(None); // typing goes on under it
+            if k == Kind::Cal && !CAL_MINI.get() {
                 // typing in the calendar goes to the reminder field (the month alone has none)
                 REM_PAST.set(false);
                 match c {
@@ -2504,6 +2587,39 @@ mod tests {
         }
     }
 
+    /// An app's menu in Start: inside the panel however close to its edge it is asked for, the arrow keys pass over what
+    /// cannot be chosen, and Esc closes the menu and not Start.
+    #[test]
+    fn the_app_menu_of_start_stays_inside_and_answers_the_keys() {
+        use super::*;
+        unsafe {
+            let hwnd = CreateWindowExW(WS_EX_NOACTIVATE, wide("STATIC").as_ptr(), null(), WS_POPUP, -32000, -32000, 600, 400, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+            assert!(!hwnd.is_null());
+            FH.set(hwnd);
+            FLY.set(Some(Kind::Start));
+            let items = vec![(MItem::new("Open"), Do::Launch), (MItem { off: true, ..MItem::new("Run as administrator") }, Do::Admin), (MItem::new("Remove"), Do::Pin)];
+            open_ctx(hwnd, "app".into(), (595, 395), items, None);
+            let rs = ctx_rects();
+            assert_eq!(rs.len(), 3);
+            assert!(rs.iter().all(|(r, _)| r.left > 0 && r.top > 0 && r.right < 600 && r.bottom < 400));
+            assert!(OVER.get().is_none());
+            for want in [0, 2, 0] {
+                proc(hwnd, WM_KEYDOWN, VK_DOWN as usize, 0); // no administrator for this one: passed over
+                assert!(OVER.get() == Some(Act::Ctx(want)));
+            }
+            proc(hwnd, WM_KEYDOWN, VK_UP as usize, 0);
+            assert!(OVER.get() == Some(Act::Ctx(2)));
+            run_act(Act::Ctx(1), zeroed(), 0);
+            assert!(CTX.with_borrow(|c| c.is_some()), "nothing happens on a greyed item");
+            proc(hwnd, WM_KEYDOWN, VK_ESCAPE as usize, 0);
+            assert!(CTX.with_borrow(|c| c.is_none()) && FLY.get() == Some(Kind::Start));
+            OVER.set(None);
+            FH.set(null_mut());
+            FLY.set(None);
+            DestroyWindow(hwnd);
+        }
+    }
+
     /// The Win button always opens Start: a press right after a close is not dropped, and a state left saying "open" with no
     /// window behind it (CreateWindowExW failed) does not turn the button into a close-only no-op.
     #[test]
@@ -2602,7 +2718,7 @@ mod tile_tests {
             return; // that style arms the button instead of asking
         }
         CONFIRM.set(-1);
-        for &p in power_order() {
+        for p in power_order() {
             let at = |a| rects(Kind::Start).into_iter().find(|&(_, v)| v == a).unwrap().0;
             let icon = at(Act::Power(p));
             // Only dispatch the icon and Cancel. Never execute the action under test.
@@ -2620,16 +2736,18 @@ mod tile_tests {
     #[test]
     fn visible_order_hides_missing_radios_and_preserves_saved_order() {
         let base = parse_order("");
-        let none = TileCaps { wifi: false, bluetooth: false, airplane: false, hotspot: false, vpn: false };
+        let none = TileCaps { wifi: false, bluetooth: false, airplane: false, hotspot: false, vpn: false, dnd: true };
         let vis = visible_order(base, none);
         assert_eq!(vis, vec![3, 4, 5, 7, 8]);
         assert_eq!(tile_rows_for(vis.len()), 2);
         // Reordering visible tiles preserves hidden IDs so plugging in a USB adapter restores them.
         let reordered = moved(base, 8, 3);
         assert_eq!(visible_order(reordered, none), vec![8, 3, 4, 5, 7]);
-        assert_eq!(visible_order(reordered, TileCaps { wifi: true, bluetooth: false, airplane: true, hotspot: true, vpn: false }), vec![0, 2, 8, 3, 4, 5, 6, 7]);
+        assert_eq!(visible_order(reordered, TileCaps { wifi: true, bluetooth: false, airplane: true, hotspot: true, vpn: false, dnd: true }), vec![0, 2, 8, 3, 4, 5, 6, 7]);
         // the VPN tile shows only where there is a VPN to switch
-        assert_eq!(visible_order(base, TileCaps { wifi: true, bluetooth: true, airplane: true, hotspot: true, vpn: true }), (0..10).collect::<Vec<u8>>());
+        assert_eq!(visible_order(base, TileCaps { wifi: true, bluetooth: true, airplane: true, hotspot: true, vpn: true, dnd: true }), (0..10).collect::<Vec<u8>>());
+        // and "do not disturb" only where the pop-ups are the bar's own
+        assert_eq!(visible_order(base, TileCaps { dnd: false, ..none }), vec![3, 4, 7, 8]);
         assert_eq!(tile_rows_for(10), 4);
         assert_eq!(tile_rows_for(9), 3);
     }

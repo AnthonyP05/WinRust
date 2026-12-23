@@ -10,6 +10,11 @@ unsafe extern "system" {
     fn QueryThreadCycleTime(thread: HANDLE, cycles: *mut u64) -> i32;
 }
 
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn PrintWindow(window: HWND, dc: HDC, flags: u32) -> i32;
+}
+
 unsafe fn cycles() -> u64 {
     let mut c = 0;
     QueryThreadCycleTime(GetCurrentThread(), &mut c);
@@ -200,7 +205,189 @@ fn load_of_a_picture() {
     }
 }
 
+/// The bar as it is drawn, with the buttons' symbols on Auto and at every size offered, as .bmp files in the folder TOPBAR_PIC.
+#[test]
+#[ignore = "by hand, to look at"]
+fn pictures_of_the_bar() {
+    unsafe {
+        let to = std::env::var("TOPBAR_PIC").unwrap();
+        let bar = stand_in();
+        refresh_status_values();
+        SetWindowPos(bar, null_mut(), -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        for px in std::iter::once(0).chain(APP_ICON_SIZES) {
+            opt_vals()[Opt::NavigationIconPx as usize].store(px, Relaxed);
+            InvalidateRect(bar, null(), 0);
+            paint(bar);
+            let (dots, w, h) = paint::last_frame();
+            picture(&format!("{to}\\bar-{px}.bmp"), dots.as_ptr(), w, h);
+        }
+        winrust_common::pace::stop(bar, 4);
+        DestroyWindow(bar);
+    }
+}
+
 unsafe fn refresh_status_values() {
     read_volume();
     read_wifi();
+}
+
+unsafe fn picture(file: &str, bits: *const u32, w: i32, h: i32) {
+    let px = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
+    let mut out = b"BM".to_vec();
+    for v in [54 + px.len() as u32, 0, 54, 40, w as u32, -h as u32, 1 | 32 << 16, 0, px.len() as u32, 0, 0, 0, 0] {
+        out.extend(v.to_le_bytes());
+    }
+    out.extend(px);
+    std::fs::write(file, out).unwrap();
+}
+
+/// What window `hw` shows after `ms` of its own messages, as a .bmp file; its pixels and its width.
+unsafe fn window_picture(hw: HWND, ms: u64, file: &str) -> (Vec<u32>, i32) {
+    let end = now_ms() + ms;
+    let mut msg: MSG = zeroed();
+    while now_ms() < end {
+        while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Sleep(5);
+    }
+    let mut r: RECT = zeroed();
+    GetClientRect(hw, &mut r);
+    let scr = GetDC(null_mut());
+    let dc = CreateCompatibleDC(scr);
+    let (bmp, bits) = mac::dib(scr, r.right, r.bottom);
+    let old = SelectObject(dc, bmp);
+    PrintWindow(hw, dc, 3); // the client area, as the desktop has it
+    picture(file, bits, r.right, r.bottom);
+    let px = std::slice::from_raw_parts(bits, (r.right * r.bottom) as usize).to_vec();
+    SelectObject(dc, old);
+    DeleteObject(bmp);
+    DeleteDC(dc);
+    ReleaseDC(null_mut(), scr);
+    (px, r.right)
+}
+
+/// Quick settings, the Wi-Fi list, Start and the settings' page of the buttons, on the screen for a moment each, as .bmp
+/// files in the folder TOPBAR_PIC. No option is stored.
+#[test]
+#[ignore = "puts windows on the screen; by hand"]
+fn pictures_of_the_panels() {
+    unsafe {
+        let to = std::env::var("TOPBAR_PIC").unwrap();
+        stand_in();
+        winrust_common::style::load_private_fonts();
+        fly::init(GetModuleHandleW(null()));
+        fly::PREVIEW.store(true, Relaxed);
+        let _ = liquid::PICTURE.set(format!("{to}\\glass.bmp").into()); // the panels take neither the keyboard nor clicks
+        SHELL_EXPLORER.store(false, Relaxed);
+        EXPLORER_UP.store(false, Relaxed);
+        fly::load_apps();
+        let set = |o: Opt, v| opt_vals()[o as usize].store(v, Relaxed);
+        for (name, k, gear, bat) in [("quick", fly::Kind::Quick, 0, -1), ("quick-gear", fly::Kind::Quick, 1, 80), ("wifi", fly::Kind::Wifi, 0, -1), ("start", fly::Kind::Start, 0, -1)] {
+            set(Opt::QuickGear, gear);
+            set(Opt::NoToasts, gear);
+            BAT.set((bat, false));
+            fly::toggle(k);
+            let hw = fly::current_hwnd().unwrap();
+            if k == fly::Kind::Wifi {
+                for i in 0..6 {
+                    window_picture(hw, 40, &format!("{to}\\{name}-{i}.bmp"));
+                }
+            }
+            window_picture(hw, 900, &format!("{to}\\{name}.bmp"));
+            let _ = std::fs::rename(format!("{to}\\glass.bmp"), format!("{to}\\{name}.bmp")); // the glass is drawn there, not in the window
+            fly::close_now();
+        }
+        cost("the input language's name", rate(), 1.0, || drop(app_language()));
+        for (i, scroll) in [0, 520, 1000].into_iter().enumerate() {
+            window_picture(settings::look_at(3, scroll), 500, &format!("{to}\\settings-{i}.bmp"));
+        }
+    }
+}
+
+/// An app's right-click menu in Start and a menu of the bar with the same rows, the second one lit: the same picture, dot
+/// for dot (a gradient may round by one step), in every style but the glass (the bar's menu is glass there, one on the glass of Start is not). WINRUST_STYLE
+/// picks the style; the pictures go to the folder TOPBAR_PIC.
+#[test]
+#[ignore = "puts windows on the screen; by hand"]
+fn the_menu_of_start_looks_like_the_bars() {
+    unsafe {
+        let to = std::env::var("TOPBAR_PIC").unwrap();
+        stand_in();
+        winrust_common::style::load_private_fonts();
+        fly::init(GetModuleHandleW(null()));
+        fly::PREVIEW.store(true, Relaxed);
+        let glass = format!("{to}\\glass-{}.bmp", std::process::id());
+        let _ = liquid::PICTURE.set(glass.clone().into());
+        fly::load_apps();
+        let name = |what: &str| format!("{to}\\{}-{what}.bmp", style().name());
+        fly::toggle(fly::Kind::Start);
+        let hw = fly::current_hwnd().unwrap();
+        window_picture(hw, 300, &name("start"));
+        let (x, y) = (sc(100), sc(if mac() { 310 } else { 144 }));
+        SendMessageW(hw, WM_RBUTTONUP, 0, (y << 16 | x) as LPARAM);
+        for _ in 0..2 {
+            SendMessageW(hw, WM_KEYDOWN, VK_DOWN as usize, 0);
+        }
+        let rows = fly::menus::ctx_copy();
+        assert!(!rows.is_empty() && !rows[1].off);
+        let (start, sw) = window_picture(hw, 500, &name("start"));
+        let _ = std::fs::rename(&glass, name("start"));
+        fly::close_now();
+        fly::menu(sc(900), None, rows, |_| {});
+        let hw = fly::current_hwnd().unwrap();
+        window_picture(hw, 300, &name("bar"));
+        SendMessageW(hw, WM_MOUSEMOVE, 0, (sc(6 + fly::menu_row_h() * 3 / 2) << 16 | sc(60)) as LPARAM);
+        let (bar, bw) = window_picture(hw, 500, &name("bar"));
+        let _ = std::fs::rename(&glass, name("bar"));
+        fly::close_now();
+        if !mac() {
+            let h = bar.len() as i32 / bw;
+            // all but the rounded corners, where what is behind shows
+            let differ = (0..h).flat_map(|j| (0..bw).map(move |i| (i, j)))
+                .filter(|&(i, j)| (sc(8)..h - sc(8)).contains(&j) || (sc(8)..bw - sc(8)).contains(&i))
+                .filter(|&(i, j)| {
+                    let (a, b) = (bar[(j * bw + i) as usize], start[((y + j) * sw + x + i) as usize]);
+                    [0, 8, 16].iter().any(|k| (a >> k & 255).abs_diff(b >> k & 255) > 1)
+                })
+                .count();
+            println!("{}: {differ} of {} dots differ", style().name(), bar.len());
+            assert_eq!(differ, 0);
+        }
+    }
+}
+
+/// The screenshot's notice, drawn 20 times a second for as long as it is up. TOPBAR_SHOT: a picture file to show in it,
+/// TOPBAR_PIC: where the drawn notice goes, as .bmp files, to look at.
+#[test]
+#[ignore = "a measurement; by hand"]
+fn load_of_the_notice() {
+    unsafe {
+        stand_in();
+        let r = rate();
+        let shot = std::env::var("TOPBAR_SHOT").unwrap_or_default();
+        for (name, files, video) in [("one", vec![shot.as_str()], false), ("three", vec![shot.as_str(); 3], false), ("video", vec!["C:\\Videos\\2026-12-22 13-05-11.mp4"], true)] {
+            shot::hold(&files, video);
+            let scr = GetDC(null_mut());
+            let dc = CreateCompatibleDC(scr);
+            let f = tip_font();
+            let of = SelectObject(dc, f);
+            let geo = popups::notice_geo(dc);
+            SelectObject(dc, of);
+            DeleteObject(f);
+            let (w, h) = (geo.w, geo.h);
+            let (bmp, bits) = mac::dib(scr, w, h);
+            let old = SelectObject(dc, bmp);
+            let all = RECT { left: 0, top: 0, right: w, bottom: h };
+            cost(&format!("notice, {name} ({w}x{h})"), r, 20.0, || popups::paint_notice_bar(dc, all));
+            if let Ok(to) = std::env::var("TOPBAR_PIC") {
+                picture(&format!("{to}-{name}.bmp"), bits, w, h);
+            }
+            SelectObject(dc, old);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+            ReleaseDC(null_mut(), scr);
+        }
+    }
 }

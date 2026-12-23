@@ -103,6 +103,12 @@ impl Looks {
 
 static LOOKS: Mutex<Looks> = Mutex::new(Looks { state: None, same: 0 });
 
+/// The pop-ups start anew: the next look only remembers what is there.
+pub(crate) fn skip_missed() {
+    *SEEN.lock().unwrap() = None;
+    LOOKS.lock().unwrap().state = None;
+}
+
 /// Looks for new notifications and tells the bar; nothing pops up over a game, a presentation or in quiet hours.
 // shortcut: called every 4 s; Windows gives its own event only to packaged apps
 pub fn poll() {

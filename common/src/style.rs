@@ -685,8 +685,6 @@ pub struct GlassCfg {
     pub recent: u8,
     /// The places and tools listed at the right of Start: one bit per entry of `START_LINKS` (0: no such list).
     pub links: u32,
-    /// The mod store's row at the top of Start.
-    pub store: bool,
     /// How often the glass looks at what is behind it while a window lies under the dock, seconds (1 to 10);
     /// 0: only when a window comes, goes or moves there. Each new look is blended in (see topbar's fade.rs).
     pub look: u8,
@@ -730,7 +728,7 @@ pub fn start_links(mask: u32) -> Vec<usize> {
     (0..START_LINKS.len()).filter(|i| mask & (1 << i) != 0).collect()
 }
 
-pub const GLASS_DEFAULT: GlassCfg = GlassCfg { liquid: true, tint: 35, clarity: 35, appearance: 2, search: 1, taskview: true, bell: true, fill: false, float: false, shelf: true, icon: 0, dock: 0, favorites: true, rows: 2, dots: true, seconds: false, font: 0, round: 60, recent: 6, links: START_LINKS_DEFAULT, store: false, look: 2, mostused: true };
+pub const GLASS_DEFAULT: GlassCfg = GlassCfg { liquid: true, tint: 35, clarity: 35, appearance: 2, search: 1, taskview: true, bell: true, fill: false, float: false, shelf: true, icon: 0, dock: 0, favorites: true, rows: 2, dots: true, seconds: false, font: 0, round: 60, recent: 6, links: START_LINKS_DEFAULT, look: 2, mostused: true };
 
 /// The sizes the settings offer for the dock's app icons and for its height, logical px: XS to XL.
 pub const DOCK_ICONS: [u8; 5] = [24, 28, 32, 35, 38];
@@ -810,7 +808,6 @@ pub fn parse_glass(text: &str) -> GlassCfg {
             "round" => c.round = pct,
             "recent" => c.recent = n.min(12) as u8,
             "links" => c.links = n & ((1 << START_LINKS.len()) - 1),
-            "store" => c.store = n != 0,
             "look" => c.look = n.min(10) as u8,
             "mostused" => c.mostused = n != 0,
             _ => {}
@@ -821,8 +818,8 @@ pub fn parse_glass(text: &str) -> GlassCfg {
 
 pub fn glass_text(c: &GlassCfg) -> String {
     format!(
-        "liquid={}\ntint={}\nclarity={}\nappearance={}\nsearch={}\ntaskview={}\nbell={}\nfill={}\nfloat={}\nshelf={}\nicon={}\ndock={}\nfavorites={}\nrows={}\ndots={}\nseconds={}\nfont={}\nround={}\nrecent={}\nlinks={}\nstore={}\nlook={}\nmostused={}\n",
-        c.liquid as u8, c.tint, c.clarity, c.appearance, c.search, c.taskview as u8, c.bell as u8, c.fill as u8, c.float as u8, c.shelf as u8, c.icon, c.dock, c.favorites as u8, c.rows, c.dots as u8, c.seconds as u8, c.font, c.round, c.recent, c.links, c.store as u8, c.look, c.mostused as u8
+        "liquid={}\ntint={}\nclarity={}\nappearance={}\nsearch={}\ntaskview={}\nbell={}\nfill={}\nfloat={}\nshelf={}\nicon={}\ndock={}\nfavorites={}\nrows={}\ndots={}\nseconds={}\nfont={}\nround={}\nrecent={}\nlinks={}\nlook={}\nmostused={}\n",
+        c.liquid as u8, c.tint, c.clarity, c.appearance, c.search, c.taskview as u8, c.bell as u8, c.fill as u8, c.float as u8, c.shelf as u8, c.icon, c.dock, c.favorites as u8, c.rows, c.dots as u8, c.seconds as u8, c.font, c.round, c.recent, c.links, c.look, c.mostused as u8
     )
 }
 
@@ -1114,7 +1111,7 @@ pub fn themes_from_text(text: &str) -> Vec<Theme> {
 pub fn reset_all() {
     set_side(Side::Bottom);
     set_bar_size(1);
-    set_icon_size(60);
+    reset_icon_size();
     set_autohide_mode(AutoHide::Off);
     set_floating(false);
     set_align_left(!crate::win11()); // as a fresh install on this Windows: left on 10, centered on 11
@@ -1445,20 +1442,38 @@ pub fn set_bar_size(v: u8) {
     let _ = try_set_bar_size(v);
 }
 
-static ICON_SIZE: CachedU8 = CachedU8::new("icon-size.txt", 60);
+/// The size of the bar's symbols (network, volume, Start, Search...) until it is set, per cent of the size they were made
+/// for. The icon font's lines are one pixel thick at 16 px; at 60 % of that they fell between the pixels and blurred.
+const ICON_SIZE_DEFAULT: u8 = 100;
+static ICON_SIZE: CachedU8 = CachedU8::new("icon-size.txt", 0); // 0: never set
 
 fn valid_icon_size(v: u8) -> Option<u8> {
     (50..=100).contains(&v).then_some(v).filter(|v| v % 10 == 0)
 }
 
-/// Icon size as a percentage of the original, 60 by default. Re-read once a second.
+fn saved_icon_size() -> Option<u8> {
+    Some(ICON_SIZE.get(|s| s.and_then(|s| s.trim().parse::<u8>().ok()).and_then(valid_icon_size).unwrap_or(0))).filter(|&v| v > 0)
+}
+
+/// Icon size as a percentage of the original, 100 by default. Re-read once a second.
 pub fn icon_size() -> u8 {
-    ICON_SIZE.get(|s| s.and_then(|s| s.trim().parse::<u8>().ok()).and_then(valid_icon_size).unwrap_or(60))
+    saved_icon_size().unwrap_or(ICON_SIZE_DEFAULT)
+}
+
+/// The Oxid dock's app icon while the dock has no size of its own, logical px: `base` and up to 16 more by the icon size.
+/// An icon size that was never set counts as 60 % here: the dock keeps the size it has always had.
+pub fn dock_old_icon(base: i32) -> f32 {
+    base as f32 + 16.0 * saved_icon_size().unwrap_or(60) as f32 / 100.0
 }
 
 pub fn try_set_icon_size(v: u8) -> io::Result<()> {
-    let v = valid_icon_size(v).unwrap_or(60);
+    let v = valid_icon_size(v).unwrap_or(ICON_SIZE_DEFAULT);
     ICON_SIZE.set(v, &v.to_string())
+}
+
+/// Back to a size that was never set.
+pub fn reset_icon_size() {
+    let _ = ICON_SIZE.set(0, "");
 }
 
 pub fn set_icon_size(v: u8) {
@@ -1486,8 +1501,8 @@ mod tests {
         assert_eq!(on, ["File Explorer", "Downloads", "Documents", "Settings", "Microsoft Store", "Installed apps", "Terminal", "Task Manager"]);
         // a file from before these settings existed has them as a new install does
         let old = parse_glass("liquid=0\nappearance=1\n");
-        assert_eq!((old.recent, old.links, old.store), (6, START_LINKS_DEFAULT, false));
-        let mine = GlassCfg { recent: 8, links: 0b101, store: true, ..GLASS_DEFAULT };
+        assert_eq!((old.recent, old.links), (6, START_LINKS_DEFAULT));
+        let mine = GlassCfg { recent: 8, links: 0b101, ..GLASS_DEFAULT };
         assert_eq!(parse_glass(&glass_text(&mine)), mine);
         // a bit past the table is dropped, the list switched off stays off
         assert_eq!(parse_glass("links=4294967295\n").links, (1 << START_LINKS.len()) - 1);

@@ -497,6 +497,12 @@ fn flat(mat: Mat, light: bool) -> u32 {
     }
 }
 
+/// The colour of a panel without glass, for a menu that lies on one.
+pub(crate) fn plain_panel() -> u32 {
+    let c = flat(Mat::Panel, crate::style().light());
+    crate::rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
 /// Cuts the rounded corners into an opaque picture: soft edges, alpha premultiplied. Returns the solid span of each row.
 fn cut(px: &mut [u32], w: i32, h: i32, radius: i32) -> Vec<(i32, i32)> {
     let r = radius.clamp(0, w.min(h) / 2);

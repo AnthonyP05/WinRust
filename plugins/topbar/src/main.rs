@@ -297,8 +297,8 @@ struct Cds {
 
 /// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
 #[derive(Clone, Copy)]
-pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, MenuClick, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount, IslandRest, IslandQuiet, StartAll, ShotAlways, ShotNoClip, ShotNoFile, ShotFormat, ShotQuality, ShotUpload, ShotKey, GroupClick, NoDragSnap, TrayIconPx, GpuWidget, RecycleBin, NoLang, NoStartPins, NoIconContrast, Spacing, PowerOrder, MidNew, CompactStats, IslandStats, IslandSpeed, IslandDelay, IslandFullscreen, FloatDock, StartRecent, NoMenuHints, DragCancel, NavigationIconPx, RecNoSound, SecondNoStart, SecondNoPins, SecondNoTray, SecondNoClock, HideTrayIcons }
-pub(crate) const OPTS: [(Opt, &str); 68] = [
+pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, AltHover, MenuClick, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount, IslandRest, IslandQuiet, StartAll, ShotAlways, ShotNoClip, ShotNoFile, ShotFormat, ShotQuality, ShotUpload, ShotKey, GroupClick, NoDragSnap, TrayIconPx, GpuWidget, RecycleBin, BarLang, NoStartPins, NoIconContrast, Spacing, PowerOrder, MidNew, CompactStats, IslandStats, IslandSpeed, IslandDelay, IslandFullscreen, FloatDock, StartRecent, NoMenuHints, DragCancel, NavigationIconPx, RecNoSound, SecondNoStart, SecondNoPins, SecondNoTray, SecondNoClock, QuickGear, BarPower, StartPowerOff, HideTrayIcons }
+pub(crate) const OPTS: [(Opt, &str); 70] = [
     (Opt::NoSearch, "topbar-no-search.txt"),
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
@@ -311,8 +311,7 @@ pub(crate) const OPTS: [(Opt, &str); 68] = [
     (Opt::NoToasts, "topbar-no-toasts.txt"),
     (Opt::CpuWidget, "topbar-widget-cpu.txt"),
     (Opt::MemWidget, "topbar-widget-memory.txt"),
-    (Opt::NoStore, "topbar-no-store.txt"),
-    (Opt::NoAltHover, "topbar-no-alttab-hover.txt"),
+    (Opt::AltHover, "topbar-alttab-hover.txt"), // off unless chosen: the keys choose, and the mouse by a click
     (Opt::MenuClick, "topbar-menu-click.txt"),
     (Opt::OwnMonitor, "topbar-own-monitor.txt"),
     (Opt::PrtScRegion, "topbar-prtsc-region.txt"),
@@ -345,7 +344,7 @@ pub(crate) const OPTS: [(Opt, &str); 68] = [
     (Opt::TrayIconPx, "topbar-tray-icon-px.txt"), // tray icon size, 0 = 16 (#615)
     (Opt::GpuWidget, "topbar-widget-gpu.txt"), // (#853)
     (Opt::RecycleBin, "topbar-recycle-bin.txt"), // 1: a Recycle Bin button by Task View (#956)
-    (Opt::NoLang, "topbar-no-lang.txt"), // 1: no input-language label (DEU, ENG...) in the system group; the layouts and their hotkeys stay
+    (Opt::BarLang, "topbar-bar-lang.txt"), // 1: the input-language label (DEU, ENG...) stands in the system group too, not only in quick settings
     (Opt::NoStartPins, "topbar-no-start-pins.txt"), // 1: hide the classic Start pinned section
     (Opt::NoIconContrast, "topbar-no-icon-contrast.txt"), // 1: draw icons with their own colours, no contrast correction (#533)
     (Opt::Spacing, "topbar-spacing.txt"), // room around the app icons: an index into SPACING_AIR
@@ -366,6 +365,9 @@ pub(crate) const OPTS: [(Opt, &str); 68] = [
     (Opt::SecondNoPins, "topbar-second-no-pins.txt"), // 1: the second screens' bars show no pinned apps that are not running
     (Opt::SecondNoTray, "topbar-second-no-tray.txt"), // 1: the second screens' bars have no tray icons or overflow button
     (Opt::SecondNoClock, "topbar-second-no-clock.txt"), // 1: the second screens' bars have no clock
+    (Opt::QuickGear, "topbar-quick-gear.txt"), // 1: quick settings end in a gear that opens Windows' settings
+    (Opt::BarPower, "topbar-bar-power.txt"), // the power buttons on the bar, a bit each (`power_bit`); none at first, Start has them all
+    (Opt::StartPowerOff, "topbar-start-power-off.txt"), // the power buttons Start goes without: bit n = power index n (0 lock, 1 sleep, 2 restart, 3 shut down, 4 hibernate)
     (Opt::HideTrayIcons, "topbar-hide-tray-icons.txt"), // the tray icons to hide, one exe name or GUID per line (not a number like the others)
 ];
 
@@ -652,7 +654,7 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
             }
         }
         // left: the language picker; right: straight to the next one (Win+Space is explorer's, gone under rs-shell)
-        LANG if left => lang_menu(BAR.load(Relaxed) as HWND),
+        LANG if left => lang_menu(BAR.load(Relaxed) as HWND, tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), LANG)),
         LANG => next_lang(BAR.load(Relaxed) as HWND, false),
         WIFI_I if left => fly::toggle_click(fly::Kind::Quick),
         WIFI_I => match net_right_click(quick::has_wifi()) {
@@ -1815,19 +1817,25 @@ mod tests {
             ], Vec::new()));
             ShowWindow(sw, SW_SHOWNOACTIVATE);
 
-            let opt = &opt_vals()[Opt::NoAltHover as usize];
-            let saved = opt.swap(1, Relaxed);
+            let opt = &opt_vals()[Opt::AltHover as usize];
+            let saved = opt.swap(0, Relaxed);
             let first_card = (50 << 16) | 50;
-            SW_PT.set(Some(cursor()));
+            // the mouse was `px` from where it is now, on `card`, when a key was pressed a second ago
+            let rested = |px: i32, card| SW_PT.set(alt_order::Pointer::rest((cursor().0 - px, cursor().1), card, now_ms().saturating_sub(1000)));
+            rested(0, Some(0));
             SendMessageW(sw, WM_MOUSEMOVE, 0, first_card);
             assert!(SW_HOVER.get().is_none(), "a card appearing under a still mouse must not pick it");
-            SW_PT.set(None);
+            rested(200, None);
             SendMessageW(sw, WM_MOUSEMOVE, 0, first_card);
             assert_eq!(SW_HOVER.get(), Some(0));
             assert_eq!(SW.with_borrow(|(_, i)| *i), 1);
             SendMessageW(sw, WM_MOUSELEAVE, 0, 0);
             assert!(SW_HOVER.get().is_none());
-            opt.store(0, Relaxed);
+            opt.store(1, Relaxed);
+            rested(200, Some(0));
+            SendMessageW(sw, WM_MOUSEMOVE, 0, first_card);
+            assert_eq!((SW_HOVER.get(), SW.with_borrow(|(_, i)| *i)), (Some(0), 1), "the card the mouse was on all the time is not picked");
+            rested(200, Some(1));
             SendMessageW(sw, WM_MOUSEMOVE, 0, first_card);
             assert_eq!(SW.with_borrow(|(_, i)| *i), 0, "hover still picks a window when enabled");
             opt.store(1, Relaxed);
@@ -1894,14 +1902,6 @@ mod tests {
         {
             assert_eq!(key(to), k, "{to}");
         }
-    }
-
-    #[test]
-    fn a_nudge_does_not_pick_an_alt_tab_card() {
-        assert!(super::nudged((500, 300), (500, 300), 10)); // the switcher appeared under a still pointer
-        assert!(super::nudged((500, 300), (507, 296), 10)); // the hand on the mouse while typing
-        assert!(!super::nudged((500, 300), (512, 300), 10)); // a real move: the pointer picks
-        assert!(!super::nudged((500, 300), (500, 280), 10));
     }
 
     #[test]
@@ -2035,7 +2035,7 @@ mod tests {
     #[test]
     fn single_layout_indicator_has_a_compact_slot() {
         use super::*;
-        set_opt(Opt::NoLang, 0); // these tests are about the label being there
+        opt_vals()[Opt::BarLang as usize].store(1, Relaxed); // these tests are about the label being there; nothing is written
         let saved = LANG_LABEL.replace("ENG".to_string());
         assert_eq!(lang_slot(), SYS_LANG);
         LANG_LABEL.set("中".to_string());
@@ -2051,7 +2051,7 @@ mod tests {
         if mac_dock() {
             return; // this PC runs the Oxid dock, which lays the group out by its symbols' ink (mac::status)
         }
-        set_opt(Opt::NoLang, 0);
+        opt_vals()[Opt::BarLang as usize].store(1, Relaxed);
         BAT.set((-1, false)); // a desktop: no battery in the group
         assert_eq!(sys_w(), SYS_LANG + SYS_WIFI + SYS_VOL + SYS_END);
         BAT.set((80, false));

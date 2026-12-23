@@ -141,7 +141,7 @@ pub(super) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
             };
             text(dc, glyph, *rc, ink, DT_CENTER);
         }
-        // footer: the battery in a pill, the settings gear in a circle
+        // footer: the battery in a pill, the input language beside it, the settings gear (when asked for) in a circle
         let (pct, ac) = BAT.get();
         if pct >= 0 {
             let pill = r(16, h - 48, 102, h - 12);
@@ -151,12 +151,19 @@ pub(super) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
             SelectObject(dc, f_semi);
             text(dc, &format!("{pct}%"), r(54, h - 48, 98, h - 12), pal().text, DT_LEFT);
         }
-        let gear = r(w - 54, h - 50, w - 14, h - 10);
-        let hg = over == Some(Act::Settings("ms-settings:"));
-        panel(dc, gear, card, edge(card), sc(40));
-        g(Act::Settings("ms-settings:"), inset(gear, 1), card, if hg { mix(card, pal().accent, 0.18) } else { mix(card, pal().text, 0.08) }, sc(38));
-        SelectObject(dc, f_glyph);
-        text(dc, "\u{E713}", gear, if hg { pal().accent } else { pal().text }, DT_CENTER);
+        for (rc, a) in foot_rects(w, h) {
+            panel(dc, rc, card, edge(card), sc(36));
+            g(a, inset(rc, 1), card, mix(card, pal().text, 0.08), sc(34));
+            SelectObject(dc, f_glyph);
+            if a != Act::Lang {
+                text(dc, "\u{E713}", rc, if hot(a) { pal().accent } else { pal().text }, DT_CENTER);
+                continue;
+            }
+            text(dc, "\u{E775}", RECT { left: rc.left + sc(8), right: rc.left + sc(40), ..rc }, mix(pal().dim, pal().text, 0.5), DT_CENTER);
+            text(dc, "\u{E76C}", RECT { left: rc.right - sc(36), right: rc.right - sc(8), ..rc }, pal().dim, DT_CENTER);
+            SelectObject(dc, f_txt);
+            QUICK_LANG.with_borrow(|name| text(dc, name, RECT { left: rc.left + sc(44), right: rc.right - sc(40), ..rc }, pal().text, DT_LEFT | DT_END_ELLIPSIS));
+        }
 }
 
 pub(super) unsafe fn paint_cal(dc: HDC, w: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_title: HFONT, f_semi: HFONT, f_gs: HFONT, f_label: HFONT) {
@@ -417,7 +424,10 @@ pub(super) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small:
     let over = OVER.get();
     let hot = |a: Act| over == Some(a);
     let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
-        let on = NETS.with_borrow(|n| !n.is_empty()) || WIFI.get() >= 0;
+        if NET_READY.get() {
+            WIFI_ON.set(NETS.with_borrow(|n| !n.is_empty()) || WIFI.get() >= 0);
+        }
+        let on = WIFI_ON.get();
         let state = net();
         // header: the title, and a status line only when it says something the list does not
         let note = NOTE.with_borrow(|n| n.clone());
@@ -460,7 +470,7 @@ pub(super) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small:
         }
         // switch: the track fades to the accent, a white knob glides across
         let sw = r(w - 58, 18, w - 16, 42);
-        let ts = ease(hv(1_500_000, on));
+        let ts = ease(hv(WIFI_KNOB, on));
         let swh = sw.bottom - sw.top;
         fill(dc, sw, mix(mix(card, pal().text, 0.18), pal().accent, ts), swh);
         let kr = swh / 2 - sc(2);
@@ -491,8 +501,10 @@ pub(super) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small:
             let (rows, label, _) = wifi_rows();
             let conn = CONN.with_borrow(|c| c.as_ref().map(|c| (c.q, c.phy, c.rx, c.tx)));
             let joining = CONNECTING.with_borrow(|c| c.as_ref().map(|c| c.0.clone()));
-            let age = now_ms().saturating_sub(T0.get()) as f32;
             let now = now_ms();
+            // while the panel grows its foot is already at the bottom: the rows come out from behind it
+            let saved_dc = SaveDC(dc);
+            IntersectClipRect(dc, 0, 0, sc(w), sc(size(k).1 - 46));
             NETS.with_borrow(|nets| {
                 if nets.is_empty() {
                     SelectObject(dc, f_txt);
@@ -515,9 +527,9 @@ pub(super) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small:
                     surface(dc, r(12, rows[a].0, w - 12, rows[b].1), card, sc(14));
                 }
                 for (i, n) in nets.iter().enumerate() {
-                    let rc = rs[i].0;
-                    // rows fade in one after another when the panel opens (all there at once with animation effects off)
-                    let t = if winrust_common::motion::enabled() { ease(((age - 40.0 * i as f32) / 220.0).clamp(0.0, 1.0)) } else { 1.0 };
+                    let dy = row_glide(&n.ssid);
+                    let rc = RECT { top: rs[i].0.top + dy, bottom: rs[i].0.bottom + dy, ..rs[i].0 };
+                    let t = row_ink(&n.ssid);
                     if t < 1.0 {
                         BUSY.set(true);
                     }
@@ -595,6 +607,7 @@ pub(super) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small:
                     }
                 }
             });
+            RestoreDC(dc, saved_dc);
         }
         if let Some(&(lr, la)) = rs.iter().find(|(_, a)| matches!(a, Act::Settings(_))) {
             g(la, lr, pal().bg, mix(pal().bg, pal().text, 0.05), sc(10));
@@ -608,26 +621,74 @@ pub(super) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small:
             SelectObject(dc, f_txt);
             text(dc, "VPN", vr, pal().accent, DT_CENTER);
         }
-        // the right-click menu unfolds downward from where it was opened (drawn whole with animation effects off)
-        if let Some((ssid, mx, my, t0)) = CTX.with_borrow(|c| c.clone()) {
-            let items = ctx_items(&ssid);
-            let t = if winrust_common::motion::enabled() { ease((now_ms().saturating_sub(t0) as f32 / 150.0).min(1.0)) } else { 1.0 };
-            if t < 1.0 {
-                BUSY.set(true);
-            }
-            let full = sc(12 + CTX_ROW * items.len() as i32);
-            let mr = RECT { left: mx, top: my, right: mx + sc(CTX_W), bottom: my + (full as f32 * (0.4 + 0.6 * t)) as i32 };
-            fill(dc, RECT { left: mr.left - 1, top: mr.top + sc(2), right: mr.right + 1, bottom: mr.bottom + sc(4) }, mix(pal().bg, 0, if style().light() { 0.12 } else { 0.5 }), sc(14));
-            surface(dc, mr, card, sc(12));
-            for ((ir, a), (label, what)) in ctx_rects().iter().zip(&items) {
-                if ir.bottom > mr.bottom - sc(4) {
-                    break; // still unfolding
-                }
-                g(*a, *ir, card, if *what == 2 { mix(card, BAD, 0.12) } else { mix(card, pal().text, 0.06) }, sc(8));
-                SelectObject(dc, f_txt);
-                text(dc, label, RECT { left: ir.left + sc(12), ..*ir }, if *what == 2 { BAD } else { pal().text }, DT_LEFT);
-            }
+}
+
+/// The panel's right-click menu, with the ground and the rows of the bar's own menus. It unfolds downward from where it was
+/// opened (drawn whole with animation effects off).
+pub(super) unsafe fn paint_ctx(dc: HDC, fonts: [HFONT; 3]) {
+    CTX.with_borrow(|c| {
+        let Some(c) = c else { return };
+        let t = if winrust_common::motion::enabled() { ease((now_ms().saturating_sub(c.since) as f32 / 150.0).min(1.0)) } else { 1.0 };
+        if t < 1.0 {
+            BUSY.set(true);
         }
+        let (w, h) = c.size();
+        let mr = RECT { left: c.at.0, top: c.at.1, right: c.at.0 + sc(w), bottom: c.at.1 + (sc(h) as f32 * (0.4 + 0.6 * t)) as i32 };
+        let saved = SaveDC(dc);
+        if style().glass() {
+            // glass does not lie on glass: its own plain colour, with a hairline
+            fill(dc, mr, crate::mac::hair(), sc(24));
+            fill(dc, inset(mr, 1), crate::liquid::plain_panel(), sc(24) - 2);
+        } else {
+            let shape = CreateRoundRectRgn(mr.left, mr.top, mr.right + 1, mr.bottom + 1, rr(16), rr(16));
+            ExtSelectClipRgn(dc, shape, RGN_AND);
+            DeleteObject(shape);
+            ground(dc, mr);
+        }
+        for ((rc, a), (it, _)) in ctx_rects().into_iter().zip(&c.items) {
+            if rc.bottom > mr.bottom - sc(4) {
+                break; // still unfolding
+            }
+            let lit = OVER.get() == Some(a) && !it.off;
+            if crate::mac() { mac_menu_row(dc, rc, it, lit, false, None, fonts) } else { menu_row(dc, rc, it, lit, None, fonts) }
+        }
+        RestoreDC(dc, saved);
+    });
+}
+
+/// One row of a menu. `close`: where its × is, and whether the pointer is on it.
+unsafe fn menu_row(dc: HDC, rc: RECT, it: &MItem, lit: bool, close: Option<(RECT, bool)>, [f_txt, f_small, f_gs]: [HFONT; 3]) {
+    if it.sep {
+        fill(dc, RECT { left: rc.left + sc(6), top: rc.top - sc(5), right: rc.right - sc(6), bottom: rc.top - sc(5) + 1 }, pal().line, 0);
+    }
+    let col = if it.off { mix(pal().dim, pal().bg, 0.4) } else if it.danger { BAD } else { pal().text };
+    glow(dc, rc.top * 4096 + rc.left + 1_000_000, lit, rc, pal().bg, if it.danger { mix(pal().bg, BAD, 0.22) } else { pal().hover }, sc(8));
+    // plain text rows: a window's own icon is the only picture; the current choice gets an accent dot
+    let mut lx = rc.left + sc(14);
+    if !it.icon.is_null() {
+        DrawIconEx(dc, lx, (rc.top + rc.bottom) / 2 - sc(8), it.icon, sc(16), sc(16), 0, null_mut(), DI_NORMAL);
+        lx += sc(26);
+    }
+    let mut rx = rc.right - sc(14);
+    if let Some((xr, on)) = close {
+        if lit {
+            glow(dc, xr.top * 4096 + xr.left + 1_000_000, on, xr, pal().hover, mix(pal().hover, BAD, 0.3), sc(6));
+            SelectObject(dc, f_gs);
+            text(dc, "\u{E711}", xr, if on { BAD } else { pal().dim }, DT_CENTER);
+        }
+        rx = xr.left - sc(6);
+    }
+    if it.on {
+        let (cy, d) = ((rc.top + rc.bottom) / 2, sc(4));
+        fill(dc, RECT { left: rx - 2 * d, top: cy - d, right: rx, bottom: cy + d }, pal().accent, 2 * d);
+        rx -= sc(18);
+    }
+    SelectObject(dc, f_small);
+    if !it.hint.is_empty() {
+        text(dc, &it.hint, RECT { left: lx, right: rx, ..rc }, mix(pal().dim, pal().bg, 0.25), DT_RIGHT);
+    }
+    SelectObject(dc, f_txt);
+    text(dc, &it.label, RECT { left: lx, right: rx - match it.hint.chars().count() { 0 => 0, 1..=2 => sc(20), _ => sc(96) }, ..rc }, if it.on { pal().accent } else { col }, DT_LEFT);
 }
 
 pub(super) unsafe fn paint_menu(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_title: HFONT, f_semi: HFONT, f_gs: HFONT) {
@@ -680,40 +741,9 @@ pub(super) unsafe fn paint_menu(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small:
         MITEMS.with_borrow(|items| {
             for (rc, a) in rs.iter().filter(|_| !crate::mac()) {
                 let Act::Menu(i) = *a else { continue };
-                let it = &items[i as usize];
-                if it.sep {
-                    fill(dc, RECT { left: rc.left + sc(6), top: rc.top - sc(5), right: rc.right - sc(6), bottom: rc.top - sc(5) + 1 }, pal().line, 0);
-                }
-                let col = if it.danger { BAD } else { pal().text };
+                let close = rs.iter().find(|(_, b)| *b == Act::MenuClose(i)).map(|&(xr, xa)| (xr, hot(xa)));
                 // the row stays lit while the pointer is on its ×
-                let lit = hot(*a) || hot(Act::MenuClose(i));
-                glow(dc, rc.top * 4096 + rc.left + 1_000_000, lit, *rc, pal().bg, if it.danger { mix(pal().bg, BAD, 0.22) } else { pal().hover }, sc(8));
-                // plain text rows: a window's own icon is the only picture; the current choice gets an accent dot
-                let mut lx = rc.left + sc(14);
-                if !it.icon.is_null() {
-                    DrawIconEx(dc, lx, (rc.top + rc.bottom) / 2 - sc(8), it.icon, sc(16), sc(16), 0, null_mut(), DI_NORMAL);
-                    lx += sc(26);
-                }
-                let mut rx = rc.right - sc(14);
-                if let Some(&(xr, xa)) = rs.iter().find(|(_, b)| *b == Act::MenuClose(i)) {
-                    if lit {
-                        g(xa, xr, pal().hover, mix(pal().hover, BAD, 0.3), sc(6));
-                        SelectObject(dc, f_gs);
-                        text(dc, "\u{E711}", xr, if hot(xa) { BAD } else { pal().dim }, DT_CENTER);
-                    }
-                    rx = xr.left - sc(6);
-                }
-                if it.on {
-                    let (cy, d) = ((rc.top + rc.bottom) / 2, sc(4));
-                    fill(dc, RECT { left: rx - 2 * d, top: cy - d, right: rx, bottom: cy + d }, pal().accent, 2 * d);
-                    rx -= sc(18);
-                }
-                SelectObject(dc, f_small);
-                if !it.hint.is_empty() {
-                    text(dc, &it.hint, RECT { left: lx, right: rx, ..*rc }, mix(pal().dim, pal().bg, 0.25), DT_RIGHT);
-                }
-                SelectObject(dc, f_txt);
-                text(dc, &it.label, RECT { left: lx, right: rx - match it.hint.chars().count() { 0 => 0, 1..=2 => sc(20), _ => sc(96) }, ..*rc }, if it.on { pal().accent } else { col }, DT_LEFT);
+                menu_row(dc, *rc, &items[i as usize], hot(*a) || hot(Act::MenuClose(i)), close, [f_txt, f_small, f_gs]);
             }
         });
 }
@@ -888,22 +918,6 @@ pub(super) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT
     SelectObject(dc, f_glyph);
     text(dc, "\u{E765}", kr, if hot(ka) { pal().text } else { pal().dim }, DT_CENTER);
     SelectObject(dc, f_txt);
-
-    // Optional mod store banner
-    if store_on() {
-        let (sr, sa) = (r(20, 66, w - 20, 118), Act::Store);
-        let tint = mix(card, pal().accent, 0.16);
-        g(sa, sr, tint, mix(tint, pal().accent, 0.12), sc(12));
-        fill(dc, RECT { left: sr.left, top: sr.top + sc(12), right: sr.left + sc(3), bottom: sr.bottom - sc(12) }, pal().accent, sc(3));
-        SelectObject(dc, f_glyph);
-        text(dc, "\u{E719}", RECT { left: sr.left + sc(14), right: sr.left + sc(46), ..sr }, pal().accent, DT_CENTER);
-        SelectObject(dc, f_txt);
-        text(dc, t!("Магазин модов", "Mod store", ja: "MOD ストア", pt: "Loja de mods", zh: "模组商店", es: "Tienda de mods", de: "Mod-Store", fr: "Boutique de mods", tr: "Mod mağazası", tw: "模組商店"), RECT { left: sr.left + sc(56), top: sr.top + sc(6), right: sr.right - sc(40), bottom: sr.top + sc(28) }, pal().text, DT_LEFT);
-        SelectObject(dc, f_small);
-        text(dc, t!("Фишки от сообщества, проверенные модератором", "Features from the community, checked by a moderator", ja: "コミュニティ製の機能、モデレーター確認済み", pt: "Recursos da comunidade, verificados por um moderador", zh: "社区制作的功能，经审核员审核", es: "Funciones de la comunidad, revisadas por un moderador", de: "Funktionen aus der Community, von einem Moderator geprüft", fr: "Fonctionnalités proposées par la communauté et vérifiées par un modérateur", tr: "Topluluk özellikleri, moderatör kontrolünden geçmiş", tw: "社群製作的功能，經審核員審查"), RECT { left: sr.left + sc(56), top: sr.top + sc(27), right: sr.right - sc(40), bottom: sr.bottom - sc(6) }, pal().dim, DT_LEFT);
-        SelectObject(dc, f_txt);
-        text(dc, "›", RECT { left: sr.right - sc(36), right: sr.right - sc(12), ..sr }, pal().dim, DT_CENTER);
-    }
 
     let active_drag = PIN_DRAG.get().filter(|d| d.active);
     let drag_on = active_drag.is_some();

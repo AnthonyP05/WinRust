@@ -163,7 +163,7 @@ pub(super) unsafe fn mac_quick(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> boo
         text(dc, glyph, *rc, if m.is_some() { pal().text } else { mix(pal().dim, pal().bg, 0.35) }, DT_CENTER);
     }
 
-    // the foot: the battery in a capsule, the gear in a circle
+    // the foot: the battery in a capsule, the input language in another, the gear (when asked for) in a circle
     let (pct, ac) = BAT.get();
     if pct >= 0 {
         let pill = r(QM, h - QM - 36, QM + 94, h - QM);
@@ -172,6 +172,15 @@ pub(super) unsafe fn mac_quick(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> boo
         text(dc, if ac { "\u{E83E}" } else { "\u{E83F}" }, r(QM + 10, h - QM - 36, QM + 38, h - QM), if ac { GOOD } else if pct <= 15 { BAD } else { pal().text }, DT_CENTER);
         SelectObject(dc, f_semi);
         text(dc, &format!("{pct}%"), r(QM + 44, h - QM - 36, QM + 90, h - QM), pal().text, DT_LEFT);
+    }
+    if let Some(rc) = at(Act::Lang) {
+        wash(dc, rc, if hot(Act::Lang) { 0.18 } else { 0.09 }, sc(18));
+        SelectObject(dc, f_glyph);
+        text(dc, "\u{E775}", RECT { left: rc.left + sc(8), right: rc.left + sc(38), ..rc }, pal().text, DT_CENTER);
+        SelectObject(dc, f_gs);
+        text(dc, "\u{E76C}", RECT { left: rc.right - sc(32), ..rc }, soft, DT_CENTER);
+        SelectObject(dc, f_txt);
+        QUICK_LANG.with_borrow(|name| text(dc, name, RECT { left: rc.left + sc(42), right: rc.right - sc(34), ..rc }, pal().text, DT_LEFT | DT_END_ELLIPSIS));
     }
     if let Some(gear) = at(Act::Settings("ms-settings:")) {
         wash(dc, gear, if hot(Act::Settings("ms-settings:")) { 0.18 } else { 0.09 }, sc(18));
@@ -182,7 +191,7 @@ pub(super) unsafe fn mac_quick(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> boo
     DeleteObject(f_tiny);
 }
 
-pub(super) unsafe fn mac_start(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> bool, [f_txt, f_small, f_glyph, f_gs, f_semi]: [HFONT; 5]) {
+pub(super) unsafe fn mac_start(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> bool, [f_txt, f_small, f_glyph, f_gs]: [HFONT; 4]) {
     let k = Kind::Start;
     let rs = rects(k);
     let white = rgb(255, 255, 255);
@@ -208,21 +217,6 @@ pub(super) unsafe fn mac_start(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> boo
     }
     fill(dc, r(0, 66 - 4, w, 66 - 4 + 1), line, 0);
     let sel = SEL.get();
-    // the mod store: a row like an app's, its tile in the accent
-    if let Some((sr, sa)) = rs.iter().copied().find(|(_, a)| *a == Act::Store) {
-        let sr = RECT { top: sr.top + sc(4), bottom: sr.bottom - sc(4), ..sr };
-        crate::mac::wash(dc, sr, if hot(sa) { 0.08 } else { 0.0 }, sc(10));
-        let tile = RECT { left: sr.left + sc(10), top: (sr.top + sr.bottom) / 2 - sc(14), right: sr.left + sc(38), bottom: (sr.top + sr.bottom) / 2 + sc(14) };
-        fill(dc, tile, pal().accent, sc(14));
-        SelectObject(dc, f_glyph);
-        text(dc, "\u{E719}", tile, white, DT_CENTER);
-        SelectObject(dc, f_semi);
-        text(dc, t!("Магазин модов", "Mod store", ja: "MOD ストア", pt: "Loja de mods", zh: "模组商店", tw: "模組商店"), RECT { left: sr.left + sc(50), top: sr.top, right: sr.right - sc(30), bottom: (sr.top + sr.bottom) / 2 + sc(1) }, pal().text, DT_LEFT);
-        SelectObject(dc, f_small);
-        text(dc, t!("Фишки от сообщества", "Features from the community", ja: "コミュニティ製の機能", pt: "Recursos da comunidade", zh: "社区制作的功能", tw: "社群製作的功能"), RECT { left: sr.left + sc(50), top: (sr.top + sr.bottom) / 2 - sc(1), right: sr.right - sc(30), bottom: sr.bottom }, pal().dim, DT_LEFT);
-        SelectObject(dc, f_gs);
-        text(dc, "\u{E76C}", RECT { left: sr.right - sc(30), right: sr.right - sc(8), ..sr }, pal().dim, DT_CENTER);
-    }
     let f = filtered();
     SelectObject(dc, f_txt);
     if f.is_empty() {
@@ -397,40 +391,45 @@ pub(super) unsafe fn mac_menu_rows(dc: HDC, rs: &[(RECT, Act)], hot: &dyn Fn(Act
         let checks = items.iter().any(|it| it.on);
         for (rc, a) in rs.iter() {
             let Act::Menu(i) = *a else { continue };
-            let it = &items[i as usize];
-            let rc = RECT { left: rc.left, right: rc.right, top: rc.top + sc(1), bottom: rc.bottom - sc(1) };
-            if it.sep {
-                fill(dc, RECT { left: rc.left + sc(8), top: rc.top - sc(5), right: rc.right - sc(8), bottom: rc.top - sc(5) + sc(1).max(1) }, crate::mac::hair(), 0);
-            }
-            let lit = hot(*a) || hot(Act::MenuClose(i));
-            if lit {
-                fill(dc, rc, if it.danger { BAD } else { pal().accent }, sc(10));
-            }
-            let ink = |c: u32| if lit { rgb(255, 255, 255) } else { c };
-            let mut lx = rc.left + if checks { sc(26) } else { sc(12) };
-            if it.on {
-                SelectObject(dc, f_gs);
-                text(dc, "\u{E73E}", RECT { left: rc.left + sc(6), right: rc.left + sc(24), ..rc }, ink(pal().text), DT_CENTER);
-            }
-            if !it.icon.is_null() {
-                crate::mac::draw_icon(dc, it.icon, lx as f32, ((rc.top + rc.bottom) / 2 - sc(8)) as f32, sc(16) as f32, 0.0);
-                lx += sc(24);
-            }
-            let mut rx = rc.right - sc(12);
-            if let Some(&(xr, xa)) = rs.iter().find(|(_, b)| *b == Act::MenuClose(i)) {
-                if lit {
-                    SelectObject(dc, f_gs);
-                    text(dc, "\u{E711}", xr, if hot(xa) { rgb(255, 255, 255) } else { mix(rgb(255, 255, 255), pal().accent, 0.35) }, DT_CENTER);
-                }
-                rx = xr.left - sc(6);
-            }
-            SelectObject(dc, f_small);
-            if !it.hint.is_empty() {
-                text(dc, &it.hint, RECT { left: lx, right: rx, ..rc }, if lit { mix(rgb(255, 255, 255), pal().accent, 0.25) } else { pal().dim }, DT_RIGHT);
-            }
-            SelectObject(dc, f_txt);
-            let col = if it.danger { BAD } else { pal().text };
-            text(dc, &it.label, RECT { left: lx, right: rx - match it.hint.chars().count() { 0 => 0, 1..=2 => sc(20), _ => sc(96) }, ..rc }, ink(col), DT_LEFT);
+            let close = rs.iter().find(|(_, b)| *b == Act::MenuClose(i)).map(|&(xr, xa)| (xr, hot(xa)));
+            mac_menu_row(dc, *rc, &items[i as usize], hot(*a) || hot(Act::MenuClose(i)), checks, close, [f_txt, f_small, f_gs]);
         }
     });
+}
+
+/// One row of a menu. `checks`: some row of it is the current choice, so all leave room for the check mark; `close`: where
+/// its × is, and whether the pointer is on it.
+pub(super) unsafe fn mac_menu_row(dc: HDC, rc: RECT, it: &MItem, lit: bool, checks: bool, close: Option<(RECT, bool)>, [f_txt, f_small, f_gs]: [HFONT; 3]) {
+    let rc = RECT { left: rc.left, right: rc.right, top: rc.top + sc(1), bottom: rc.bottom - sc(1) };
+    if it.sep {
+        fill(dc, RECT { left: rc.left + sc(8), top: rc.top - sc(5), right: rc.right - sc(8), bottom: rc.top - sc(5) + sc(1).max(1) }, crate::mac::hair(), 0);
+    }
+    if lit {
+        fill(dc, rc, if it.danger { BAD } else { pal().accent }, sc(10));
+    }
+    let ink = |c: u32| if lit { rgb(255, 255, 255) } else { c };
+    let mut lx = rc.left + if checks { sc(26) } else { sc(12) };
+    if it.on {
+        SelectObject(dc, f_gs);
+        text(dc, "\u{E73E}", RECT { left: rc.left + sc(6), right: rc.left + sc(24), ..rc }, ink(pal().text), DT_CENTER);
+    }
+    if !it.icon.is_null() {
+        crate::mac::draw_icon(dc, it.icon, lx as f32, ((rc.top + rc.bottom) / 2 - sc(8)) as f32, sc(16) as f32, 0.0);
+        lx += sc(24);
+    }
+    let mut rx = rc.right - sc(12);
+    if let Some((xr, on)) = close {
+        if lit {
+            SelectObject(dc, f_gs);
+            text(dc, "\u{E711}", xr, if on { rgb(255, 255, 255) } else { mix(rgb(255, 255, 255), pal().accent, 0.35) }, DT_CENTER);
+        }
+        rx = xr.left - sc(6);
+    }
+    SelectObject(dc, f_small);
+    if !it.hint.is_empty() {
+        text(dc, &it.hint, RECT { left: lx, right: rx, ..rc }, if lit { mix(rgb(255, 255, 255), pal().accent, 0.25) } else { pal().dim }, DT_RIGHT);
+    }
+    SelectObject(dc, f_txt);
+    let col = if it.off { mix(pal().dim, pal().bg, 0.4) } else if it.danger { BAD } else { pal().text };
+    text(dc, &it.label, RECT { left: lx, right: rx - match it.hint.chars().count() { 0 => 0, 1..=2 => sc(20), _ => sc(96) }, ..rc }, ink(col), DT_LEFT);
 }

@@ -302,8 +302,6 @@ pub(crate) unsafe fn say(bar: HWND, msg: String) {
 
 struct NoticeShot {
     path: PathBuf,
-    time: String, // HH:MM:SS when it was saved
-    size: String, // "418 KB"
     title: Option<String>, // a recording's own title ("Recording saved: …"); a picture's is the same for all
     video: bool,           // a recording: it opens in the player and has no picture to copy
 }
@@ -322,7 +320,7 @@ const NOTICE_MS: u64 = 8000; // a shot's time on the bar
 pub(crate) enum NoticeBtn { Copy, Edit, Folder, Close, Prev, Next }
 
 /// A picture was taken (`path`, "" when it is on the clipboard only): the notice's bar shows it over the bar —
-/// the picture in a card, its time and size, and Copy / Edit / folder / ×. A click on the picture or the text
+/// the picture in a card, and Copy / Edit / folder / ×. A click on the picture or the text
 /// opens it for editing, before it is pasted or sent anywhere. Older shots wait behind ‹ ›, and Shift+× takes
 /// them all away at once.
 unsafe fn notice(bar: HWND, path: &str, plain: String) {
@@ -339,14 +337,20 @@ unsafe fn notice_as(bar: HWND, path: &str, plain: String, video: bool) {
         }
         return;
     }
-    let size = std::fs::metadata(&file).map(|m| size_label(m.len())).unwrap_or_default();
     SHOTS.with_borrow_mut(|s| {
-        s.insert(0, NoticeShot { path: file, time: now_hms(), size, title: video.then_some(plain), video });
+        s.insert(0, NoticeShot { path: file, title: video.then_some(plain), video });
         s.truncate(NOTICE_MAX);
     });
     SEL.set(0);
     hide_tip(bar);
     arm(bar);
+}
+
+/// Pictures (or recordings) for the notice's bar, without showing it.
+#[cfg(test)]
+pub(crate) fn hold(files: &[&str], video: bool) {
+    SHOTS.set(files.iter().map(|f| NoticeShot { path: PathBuf::from(f), title: video.then(|| saved_text(f)), video }).collect());
+    SEL.set(0);
 }
 
 /// Lays the notice's bar out again and starts its fade over.
@@ -382,7 +386,7 @@ pub(crate) fn notice_sel_path() -> Option<PathBuf> {
     SHOTS.with_borrow(|s| s.get(SEL.get().min(s.len().saturating_sub(1))).map(|n| n.path.clone()))
 }
 
-/// What the bar paints: its title, its sub-line (time · size · Click to edit), the shown picture's file,
+/// What the bar paints: its title, its sub-line (what a click does), the shown picture's file,
 /// and which of how many.
 pub(crate) fn notice_data() -> (String, String, String, usize, usize) {
     let title = t!("Скриншот сохранён", "Screenshot saved", ja: "スクリーンショットを保存しました", pt: "Captura de tela salva", zh: "截图已保存", es: "Captura guardada", de: "Screenshot gespeichert", fr: "Capture d’écran enregistrée", tr: "Ekran görüntüsü kaydedildi", tw: "截圖已儲存", ko: "스크린샷 저장됨").to_string();
@@ -393,9 +397,9 @@ pub(crate) fn notice_data() -> (String, String, String, usize, usize) {
         match s.get(i) {
             Some(sh) if sh.video => {
                 let open = t!("Нажмите, чтобы открыть", "Click to open", ja: "クリックして開く", pt: "Clique para abrir", zh: "点击打开", cs: "Kliknutím otevřete", es: "Haz clic para abrir", de: "Zum Öffnen klicken", fr: "Cliquez pour ouvrir", tr: "Açmak için tıklayın", tw: "按一下以開啟", ko: "클릭하여 열기");
-                (sh.title.clone().unwrap_or(title), format!("{} · {} · {}", sh.time, sh.size, open), sh.path.to_string_lossy().into_owned(), i + 1, n)
+                (sh.title.clone().unwrap_or(title), open.to_string(), sh.path.to_string_lossy().into_owned(), i + 1, n)
             }
-            Some(sh) => (title, format!("{} · {} · {}", sh.time, sh.size, click), sh.path.to_string_lossy().into_owned(), i + 1, n),
+            Some(sh) => (title, click, sh.path.to_string_lossy().into_owned(), i + 1, n),
             None => (title, String::new(), String::new(), 0, 0),
         }
     })
@@ -419,22 +423,6 @@ fn take_sel() -> Option<PathBuf> {
         SEL.set(i.min(s.len().saturating_sub(1)));
         Some(path)
     })
-}
-
-fn now_hms() -> String {
-    let mut t: SYSTEMTIME = unsafe { zeroed() };
-    unsafe { GetLocalTime(&mut t) };
-    format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond)
-}
-
-fn size_label(len: u64) -> String {
-    if len < 1024 {
-        format!("{len} B")
-    } else if len < 1024 * 1024 {
-        format!("{} KB", len / 1024)
-    } else {
-        format!("{:.1} MB", len as f64 / (1024.0 * 1024.0))
-    }
 }
 
 /// Timer 6 while the notice is up: the pointer's presence holds the fade, the end of the time shows the next

@@ -131,7 +131,7 @@ impl Glass {
     fn load() -> Self {
         let mut cfg = st::glass_cfg();
         // sizes never set apart yet: shown as the nearest of the ones offered to what the dock has now
-        let old = 22.0 + 16.0 * st::icon_size() as f32 / 100.0;
+        let old = st::dock_old_icon(22);
         let height = st::dock_sizes(cfg.icon, cfg.dock, old).1;
         let icon = st::nearest_size(&st::DOCK_ICONS, if cfg.icon > 0 { cfg.icon as f32 } else { old });
         cfg.dock = st::DOCK_HEIGHTS[st::nearest_size(&st::DOCK_HEIGHTS, height)];
@@ -511,11 +511,6 @@ impl Glass {
                             cfg.recent = [0, 4, 6, 8][pick];
                         });
                         ui.caption(if cfg.recent == 0 { t!("Список идёт по алфавиту.", "The list runs from A to Z.", tw: "清單會依字母順序排列。") } else { t!("Сначала идут недавно установленные приложения (пока вы их не откроете), затем последние открытые. Остальные по алфавиту.", "Apps you just installed lead the list until you open them, then the ones you used last. The rest follows from A to Z.", tw: "剛安裝的應用程式會排在最前面（直到開啟為止），其次是最近使用的項目，其餘則依字母順序排列。") });
-                        ui.separator();
-                        SettingsRow::new(t!("Магазин модов", "Mod store", tw: "模組商店")).icon(Icon::Download, Color::PURPLE).show(ui, |ui| {
-                            ui.add(Toggle::new(&mut cfg.store));
-                        });
-                        ui.caption(t!("Строка магазина модов WinRust вверху меню Пуск. Требует поиск WinRust.", "A row for WinRust's mod store at the top of Start. It needs WinRust's search.", tw: "在「開始」頂端顯示 WinRust 模組商店列。需搭配 WinRust 搜尋使用。"));
                     });
                     section(ui, t!("Боковой список", "Side list", tw: "側邊清單"), |ui| {
                         ui.spacing = 4.0;

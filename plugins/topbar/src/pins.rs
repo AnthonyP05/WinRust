@@ -141,7 +141,7 @@ pub(super) unsafe fn load_pins() {
     // each key means loading the shortcut: kept, not read again for every comparison of the sort below
     let at: HashMap<PathBuf, (usize, (String, String))> = files.iter().cloned().zip(keys).map(|(f, k)| (f, (fav.iter().position(|(fk, _)| *fk == k).unwrap_or(usize::MAX), k))).collect();
     files.sort_by_key(|f| at[f].0); // stable: pins the taskbar does not list keep the most-used order, after the listed ones
-    // an order the user set (a drag, Move left / right) wins; pins not in it keep the order above, after the listed ones
+    // an order the user set by dragging wins; pins not in it keep the order above, after the listed ones
     let order: Vec<String> = std::fs::read_to_string(pin_order_file()).unwrap_or_default().lines().map(|l| l.to_lowercase()).collect();
     files.sort_by_key(|f| order_rank(&order, &at[f].1, &f.file_name().unwrap_or_default().to_string_lossy()));
     let suppressed = std::fs::read_to_string(unpinned_file()).unwrap_or_default().lines().any(|s| s == file_manager::UNPINNED);

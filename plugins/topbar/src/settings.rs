@@ -80,6 +80,55 @@ fn flip(o: Opt) {
     crate::set_opt(o, (crate::opt(o) == 0) as u32);
 }
 
+/// The window at section `s`, scrolled down by `scroll`: for a picture of it.
+#[cfg(test)]
+pub(crate) unsafe fn look_at(s: usize, scroll: i32) -> HWND {
+    if WIN.get().is_null() {
+        bar_settings();
+    }
+    goto(WIN.get(), s);
+    SCROLL.set(scroll);
+    InvalidateRect(WIN.get(), null(), 0);
+    WIN.get()
+}
+
+/// The power buttons, each with a switch of its own for the bar and for Start.
+unsafe fn power_rows() -> Vec<Row> {
+    let mut v = vec![head(t!("Кнопки питания", "Power buttons", ja: "電源ボタン", pt: "Botões de energia", zh: "电源按钮", cs: "Tlačítka napájení", es: "Botones de energía", de: "Ein/Aus-Schaltflächen", fr: "Boutons d’alimentation", tr: "Güç düğmeleri", tw: "電源按鈕", ko: "전원 버튼"))];
+    for (key, p) in [(POW_R, 2), (POW_H, 4), (POW_S, 3)] {
+        if !crate::fly::menus::power_all().contains(&p) {
+            continue; // this PC cannot hibernate
+        }
+        let bit = crate::power_bit(key);
+        v.push(toggle(tf!("{} — на панели", "{} on the bar", ja: "{} (バー)", pt: "{} na barra", zh: "{}（任务栏）", cs: "{} na liště", es: "{} en la barra", de: "{} in der Leiste", fr: "{} sur la barre", tr: "{} (çubukta)", tw: "{}（工作列）", ko: "{} (작업 표시줄)", crate::power_verb(p)), crate::opt(Opt::BarPower) & bit != 0, move || {
+            crate::set_opt(Opt::BarPower, crate::opt(Opt::BarPower) ^ bit);
+            relook(true);
+        }));
+    }
+    if crate::opt(Opt::BarPower).count_ones() > 1 {
+        // six chips only fit as the buttons' first letters (full names would be over 1000 px wide at the default window width)
+        v.push(choice(t!("Порядок кнопок питания", "Power button order", tw: "電源按鈕順序"), &[
+            [POW_R, POW_H, POW_S],
+            [POW_R, POW_S, POW_H],
+            [POW_H, POW_R, POW_S],
+            [POW_H, POW_S, POW_R],
+            [POW_S, POW_H, POW_R],
+            [POW_S, POW_R, POW_H],
+        ].into_iter().enumerate().map(|(i, ks)| {
+            (i as u32, ks.iter().map(|&k| crate::power_name(k).chars().next().unwrap_or('?').to_string()).collect::<Vec<_>>().join(", "))
+        }).collect::<Vec<_>>(), crate::opt(Opt::PowerOrder), |v| {
+            crate::set_opt(Opt::PowerOrder, v);
+            relook(true);
+        }));
+    }
+    for &p in crate::fly::menus::power_all() {
+        v.push(toggle(tf!("{} — в Пуске", "{} in Start", ja: "{} (スタート)", pt: "{} no Iniciar", zh: "{}（开始菜单）", cs: "{} v nabídce Start", es: "{} en Inicio", de: "{} in Start", fr: "{} dans Démarrer", tr: "{} (Başlat'ta)", tw: "{}（開始功能表）", ko: "{} (시작 메뉴)", crate::power_verb(p)), crate::opt(Opt::StartPowerOff) & 1 << p == 0, move || {
+            crate::set_opt(Opt::StartPowerOff, crate::opt(Opt::StartPowerOff) ^ 1 << p);
+        }));
+    }
+    v
+}
+
 /// Where a name longer than its place has slid to at `ms`: out to the end of its room and back, at 24 px a
 /// second, so the whole word crosses the screen but never leaves its area. `span` = the room it has to gain.
 fn slide_offset(span: i32, ms: u32) -> i32 {
@@ -146,7 +195,7 @@ unsafe fn reset_section(h: HWND, s: usize) {
         2 => {
             st::set_side(Side::Bottom);
             st::set_bar_size(1);
-            st::set_icon_size(60);
+            st::reset_icon_size();
             st::set_autohide_mode(st::AutoHide::Off);
             st::set_floating(false);
             off!(Opt::HideDelay, Opt::FitContent, Opt::AppIconPx, Opt::NoIconContrast, Opt::IndicatorStyle, Opt::FontPct, Opt::FloatDock, Opt::Spacing, Opt::TrayIconPx);
@@ -159,8 +208,7 @@ unsafe fn reset_section(h: HWND, s: usize) {
             st::set_align_left(!i18n::win11());
             st::set_start_left(false);
             st::set_tray_all(false);
-            off!(Opt::StartFirst, Opt::NeverCombine, Opt::NoSearch, Opt::SearchPill, Opt::NoTaskView, Opt::NoStore, Opt::StartGrid, Opt::StartAll, Opt::NoDiscordCount, Opt::Keyboard, Opt::NoGear, Opt::NoStartPins, Opt::RecycleBin, Opt::PowerOrder, Opt::CpuWidget, Opt::MemWidget, Opt::GpuWidget, Opt::NetWidget, Opt::CompactStats);
-            crate::set_power_shown(true);
+            off!(Opt::StartFirst, Opt::NeverCombine, Opt::NoSearch, Opt::SearchPill, Opt::NoTaskView, Opt::StartGrid, Opt::StartAll, Opt::NoDiscordCount, Opt::Keyboard, Opt::BarLang, Opt::NoGear, Opt::QuickGear, Opt::NoStartPins, Opt::RecycleBin, Opt::BarPower, Opt::StartPowerOff, Opt::PowerOrder, Opt::CpuWidget, Opt::MemWidget, Opt::GpuWidget, Opt::NetWidget, Opt::CompactStats);
             refresh_buttons();
             second::invalidate();
             relook(true);
@@ -168,7 +216,7 @@ unsafe fn reset_section(h: HWND, s: usize) {
         4 => {
             crate::set_stick(false);
             st::set_alttab_per_monitor(false);
-            off!(Opt::OwnMonitor, Opt::MenuClick, Opt::GroupClick, Opt::MidNew, Opt::NoDragSnap, Opt::NoKill, Opt::BigAltTab, Opt::NoAltHover, Opt::NoToasts, Opt::SecondNoStart, Opt::SecondNoPins, Opt::SecondNoTray, Opt::SecondNoClock);
+            off!(Opt::OwnMonitor, Opt::MenuClick, Opt::GroupClick, Opt::MidNew, Opt::NoDragSnap, Opt::NoKill, Opt::BigAltTab, Opt::AltHover, Opt::NoToasts, Opt::SecondNoStart, Opt::SecondNoPins, Opt::SecondNoTray, Opt::SecondNoClock);
             crate::barmon::set_chosen("");
             second::set_enabled(true);
             second::invalidate();
@@ -200,7 +248,6 @@ unsafe fn reset_section(h: HWND, s: usize) {
             i18n::style::reset_all();
             crate::OPTS.iter().for_each(|o| crate::set_opt(o.0, 0));
             crate::barmon::set_chosen("");
-            crate::set_power_shown(true);
             crate::set_stick(false);
             second::set_enabled(true);
             second::invalidate();
@@ -1085,7 +1132,7 @@ unsafe fn rows(s: usize) -> Vec<Row> {
             ];
             let align = [(false, t!("По центру, как в Windows 11", "Centered, like Windows 11", ja: "中央 (Windows 11 風)", pt: "No centro, como no Windows 11", zh: "居中，如同 Windows 11", es: "Al centro (Windows 11)", de: "Zentriert wie in Windows 11", fr: "Centré, comme dans Windows 11", tr: "Windows 11 gibi ortada", tw: "置中，如同 Windows 11", ko: "가운데 정렬 (Windows 11 방식)").to_string()), (true, t!("Слева, как в Windows 10", "On the left, like Windows 10", ja: "左 (Windows 10 風)", pt: "À esquerda, como no Windows 10", zh: "靠左，如同 Windows 10", es: "A la izquierda (Windows 10)", de: "Links wie in Windows 10", fr: "À gauche, comme dans Windows 10", tr: "Windows 10 gibi solda", tw: "靠左，如同 Windows 10", ko: "왼쪽 정렬 (Windows 10 방식)").to_string())];
             let start = [(false, t!("Вместе с кнопками программ", "With the app buttons", ja: "アプリのボタンと一緒", pt: "Junto com os botões dos aplicativos", zh: "与应用按钮在一起", es: "Junto a los botones de las apps", de: "Zusammen mit den App-Schaltflächen", fr: "Avec les boutons des applications", tr: "Uygulama düğmeleriyle birlikte", tw: "與應用程式按鈕在一起", ko: "앱 버튼과 함께 배치").to_string()), (true, t!("Отдельно, в самом углу", "On its own, in the corner", ja: "単独で隅に配置", pt: "Sozinho, no canto", zh: "单独放在角落", es: "Aparte, en la esquina", de: "Für sich, in der Ecke", fr: "À part, dans le coin", tr: "Köşede tek başına", tw: "獨立放在角落", ko: "모서리에 따로 배치").to_string())];
-            vec![
+            let mut v = vec![
                 head(t!("Где стоят", "Where they sit", ja: "配置", pt: "Onde ficam", zh: "位置", es: "Dónde van", de: "Wo sie stehen", fr: "Leur position", tr: "Nerede dursunlar?", tw: "位置", ko: "배치")),
                 choice(t!("Кнопки программ", "App buttons", ja: "アプリのボタン", pt: "Botões dos aplicativos", zh: "应用按钮", es: "Botones de las apps", de: "App-Schaltflächen", fr: "Boutons des applications", tr: "Uygulama düğmeleri", tw: "應用程式按鈕", ko: "앱 버튼"), &align, st::align_left(), |on| {
                     st::set_align_left(on);
@@ -1110,22 +1157,6 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 toggle(t!("Поиск", "Search", ja: "検索", pt: "Pesquisa", zh: "搜索", es: "Buscar", de: "Suche", fr: "Recherche", tr: "Ara", tw: "搜尋", ko: "검색"), crate::opt(Opt::NoSearch) == 0, tb(|| flip(Opt::NoSearch))),
                 toggle(t!("Широкое поле поиска", "Wide search field", ja: "幅の広い検索ボックス", pt: "Campo de pesquisa largo", zh: "宽搜索框", es: "Campo de búsqueda ancho", de: "Breites Suchfeld", fr: "Champ de recherche large", tr: "Geniş arama alanı", tw: "寬搜尋方塊", ko: "넓은 검색창"), crate::opt(Opt::SearchPill) != 0, tb(|| flip(Opt::SearchPill))),
                 toggle(t!("Представление задач", "Task View", ja: "タスク ビュー", pt: "Visão de Tarefas", zh: "任务视图", es: "Vista de tareas", de: "Aufgabenansicht", fr: "Affichage des tâches", tr: "Görev Görünümü", tw: "工作檢視", ko: "작업 보기"), crate::opt(Opt::NoTaskView) == 0, tb(|| flip(Opt::NoTaskView))),
-                toggle(t!("Кнопки перезагрузки и выключения", "Restart and shut down buttons", ja: "再起動とシャットダウンのボタン", pt: "Botões de reiniciar e desligar", zh: "重启和关机按钮", es: "Botones de reiniciar y apagar", de: "Schaltflächen für Neustart und Herunterfahren", fr: "Boutons Redémarrer et Arrêter", tr: "Yeniden başlat ve kapat düğmeleri", tw: "重新啟動與關機按鈕", ko: "다시 시작 및 종료 버튼"), crate::power_shown(), tb(|| crate::set_power_shown(!crate::power_shown()))),
-                // six chips only fit as the buttons' first letters (full names would be over 1000 px wide at the default window width)
-                choice(t!("Порядок кнопок питания", "Power button order", tw: "電源按鈕順序"), &[
-                    [POW_R, POW_H, POW_S],
-                    [POW_R, POW_S, POW_H],
-                    [POW_H, POW_R, POW_S],
-                    [POW_H, POW_S, POW_R],
-                    [POW_S, POW_H, POW_R],
-                    [POW_S, POW_R, POW_H],
-                ].into_iter().enumerate().map(|(i, ks)| {
-                    (i as u32, ks.iter().map(|&k| crate::power_name(k).chars().next().unwrap_or('?').to_string()).collect::<Vec<_>>().join(", "))
-                }).collect::<Vec<_>>(), crate::opt(Opt::PowerOrder), |v| {
-                    crate::set_opt(Opt::PowerOrder, v);
-                    relook(true);
-                }),
-                toggle(t!("Баннер магазина модов в Пуске", "Mod store banner in Start", ja: "スタートの MOD ストア バナー", pt: "Faixa da loja de mods no Iniciar", zh: "开始菜单里的模组商店横幅", es: "Banner de la tienda de mods en Inicio", de: "Mod-Store-Banner im Start", fr: "Bannière de la boutique de mods dans Démarrer", tr: "Başlat'ta mod mağazası afişi", tw: "「開始」功能表中的模組商店橫幅", ko: "시작 메뉴의 모드 스토어 배너"), crate::opt(Opt::NoStore) == 0, tb(|| flip(Opt::NoStore))),
                 toggle(t!("Пуск плиткой, как в Windows 11", "Start as a grid, like Windows 11", ja: "スタートをグリッド表示 (Windows 11 風)", pt: "Iniciar em grade, como no Windows 11", zh: "开始菜单网格布局，如同 Windows 11", tw: "「開始」功能表以格狀顯示，如同 Windows 11"), crate::opt(Opt::StartGrid) != 0, tb(|| flip(Opt::StartGrid))),
                 choice(t!("Недавние приложения в Пуске", "Recent apps in Start", zh: "开始菜单的最近应用", tw: "開始功能表的最近應用程式"), &[
                     (crate::StartRecentLayout::Off, t!("Выкл", "Off", zh: "关闭", tw: "關閉").into()),
@@ -1140,13 +1171,21 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 })),
                 toggle(t!("Число непрочитанных у Discord", "Discord's unread count", ja: "Discord の未読数", pt: "Contagem de não lidas do Discord", zh: "Discord 未读数", tw: "Discord 未讀數"), crate::opt(Opt::NoDiscordCount) == 0, tb(|| flip(Opt::NoDiscordCount))),
                 toggle(t!("Сенсорная клавиатура", "Touch keyboard", ja: "タッチ キーボード", pt: "Teclado virtual", zh: "触摸键盘", es: "Teclado táctil", de: "Touchtastatur", fr: "Clavier tactile", tr: "Dokunmatik klavye", tw: "觸控式鍵盤", ko: "터치 키보드"), crate::opt(Opt::Keyboard) != 0, tb(|| flip(Opt::Keyboard))),
+                toggle(t!("Язык ввода на панели", "Input language on the bar", ja: "入力言語をバーに表示", pt: "Idioma de entrada na barra", zh: "在任务栏上显示输入语言", cs: "Jazyk vstupu na liště", es: "Idioma de entrada en la barra", de: "Eingabesprache in der Leiste", fr: "Langue de saisie sur la barre", tr: "Giriş dili çubukta", tw: "在工作列上顯示輸入語言", ko: "작업 표시줄에 입력 언어 표시"), crate::opt(Opt::BarLang) != 0, tb(|| {
+                    flip(Opt::BarLang);
+                    crate::poll_lang(BAR.load(Relaxed) as HWND); // nobody looked while it was off
+                })).hint(t!("в быстрых настройках он есть всегда", "it is always in quick settings", ja: "クイック設定には常にあります", pt: "ele está sempre nas configurações rápidas", zh: "快速设置中始终可用", cs: "v rychlém nastavení je vždy", es: "siempre está en la configuración rápida", de: "in den Schnelleinstellungen ist sie immer", fr: "toujours présente dans les paramètres rapides", tr: "hızlı ayarlarda her zaman var", tw: "快速設定中一律可用", ko: "빠른 설정에는 항상 있습니다")),
                 // Windows 10's "Always show all icons" is its default, Windows 11's per-icon choices seed the list instead
                 toggle(t!("Все значки трея на панели", "Every tray icon on the bar", ja: "すべてのトレイ アイコンをバーに表示", pt: "Todos os ícones da bandeja na barra", zh: "所有托盘图标都显示在任务栏上", tw: "在工作列上顯示所有系統匣圖示"), st::tray_all(), tb(|| st::set_tray_all(!st::tray_all()))),
                 // this window stays one right click on the bar away
                 toggle(t!("Шестерёнка", "Settings gear", ja: "設定の歯車", pt: "Engrenagem", zh: "设置齿轮", es: "Engranaje de configuración", de: "Zahnrad für Einstellungen", fr: "Engrenage des paramètres", tr: "Ayar dişlisi", tw: "設定齒輪圖示", ko: "설정 톱니바퀴"), crate::opt(Opt::NoGear) == 0, tb(|| flip(Opt::NoGear))).hint(t!("эти настройки есть и по ПКМ на панели", "also on right-click on the bar", ja: "バーの右クリックでも開けます", pt: "também no botão direito da barra", zh: "右键任务栏也可打开", es: "también con clic derecho en la barra", de: "auch per Rechtsklick auf die Leiste", fr: "également par clic droit sur la barre", tr: "çubuğun sağ tık menüsünde de var", tw: "在工作列上按右鍵也可開啟", ko: "작업 표시줄을 우클릭해도 열 수 있습니다")),
+                toggle(t!("Шестерёнка в быстрых настройках", "Settings gear in quick settings", ja: "クイック設定の歯車", pt: "Engrenagem nas configurações rápidas", zh: "快速设置中的设置齿轮", cs: "Ozubené kolo v rychlém nastavení", es: "Engranaje en la configuración rápida", de: "Zahnrad in den Schnelleinstellungen", fr: "Engrenage dans les paramètres rapides", tr: "Hızlı ayarlarda ayar dişlisi", tw: "快速設定中的設定齒輪", ko: "빠른 설정의 설정 톱니바퀴"), crate::opt(Opt::QuickGear) != 0, || flip(Opt::QuickGear)),
                 toggle(t!("Корзина на панели", "Recycle Bin button", ja: "ごみ箱ボタン", pt: "Botão da Lixeira", zh: "回收站按钮", es: "Botón de la Papelera", de: "Papierkorb-Schaltfläche", fr: "Bouton Corbeille", tr: "Geri Dönüşüm Kutusu düğmesi", tw: "資源回收筒按鈕", ko: "휴지통 버튼"), crate::opt(Opt::RecycleBin) != 0, tb(|| flip(Opt::RecycleBin))),
                 // the hide list is a text file: one exe name or icon GUID per line (#1214)
                 Row::new(t!("Скрытые значки трея (текстовый файл)", "Hidden tray icons (text file)", ja: "非表示にするトレイ アイコン (テキスト ファイル)", pt: "Ícones da bandeja ocultos (arquivo de texto)", zh: "隐藏的托盘图标（文本文件）", es: "Iconos de bandeja ocultos (archivo de texto)", de: "Ausgeblendete Taskleistensymbole (Textdatei)", fr: "Icônes de la barre masquées (fichier texte)", tr: "Gizlenen tray simgeleri (metin dosyası)", tw: "隱藏的通知列圖示 (文字檔)", ko: "숨길 트레이 아이콘 (텍스트 파일)"), Kind::Action, |_| edit_hide_file()).hint(t!("по одному имени программы или GUID на строку", "one exe name or GUID per line", ja: "行ごとに 1 つの exe 名または GUID", pt: "um nome exe ou GUID por linha", zh: "每行一个程序名或 GUID", es: "un nombre exe o GUID por línea", de: "ein exe-Name oder eine GUID pro Zeile", fr: "un nom exe ou un GUID par ligne", tr: "satır başına bir exe adı veya GUID", tw: "每行一個程式名稱或 GUID", ko: "줄마다 exe 이름 또는 GUID 하나")),
+            ];
+            v.extend(power_rows());
+            v.extend([
                 head(t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tw: "設定")),
                 choice(t!("Win+I открывает", "Win+I opens", ja: "Win+I で開くもの", pt: "Win+I abre", zh: "Win+I 打开", es: "Win+I abre", de: "Win+I öffnet", fr: "Win+I ouvre", tw: "按下 Win+I 時開啟"),
                     &[(false, t!("Параметры WinRust", "WinRust Settings", tw: "WinRust 設定").to_string()), (true, t!("Параметры Windows", "Windows Settings", ja: "Windows の設定", pt: "Configurações do Windows", zh: "Windows 设置", es: "Configuración de Windows", de: "Windows-Einstellungen", fr: "Paramètres Windows", tw: "Windows 設定").to_string())],
@@ -1178,7 +1217,8 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                     crate::widgets::poll();
                     relook(true);
                 })).hint(t!("одна кнопка: процессор над памятью", "one pill: the processor over the memory", ja: "1 枚に: CPU の上にメモリ", pt: "um cartão: CPU sobre a memória", zh: "一张卡片：处理器在上，内存在下", es: "una tarjeta: CPU sobre la memoria", de: "eine Karte: Prozessor über dem Speicher", fr: "une carte : CPU au-dessus de la mémoire", tr: "tek kart: işlemci belleğin üstünde", tw: "一張卡片：處理器在上，記憶體在下", ko: "한 장: CPU 위, 메모리 아래")),
-            ]
+            ]);
+            v
         }
         4 => {
             let group_clicks = [
@@ -1258,9 +1298,9 @@ unsafe fn rows(s: usize) -> Vec<Row> {
             ], crate::opt(Opt::DragCancel), |v| crate::set_opt(Opt::DragCancel, v)).hint(t!("когда перетаскивание висит над панелью", "while something is dragged over the bar", ja: "バーの上に何かをドラッグしている間", pt: "enquanto algo é arrastado sobre a barra", zh: "当有东西拖到任务栏上时", de: "wenn etwas über die Leiste gezogen wird", tr: "bir şey çubuğun üzerine sürüklenirken", tw: "有東西拖放到工具列上方時", ko: "항목이 작업 표시줄 위로 드래그되는 동안")),
             toggle(t!("«Завершить процесс» в меню значка", "End process in the app menu", ja: "アプリのメニューに「プロセスを終了」", pt: "Finalizar processo no menu do app", zh: "应用菜单中显示“结束进程”", es: "Finalizar proceso en el menú de la app", fr: "Terminer le processus dans le menu de l’application", ko: "앱 메뉴에 '프로세스 종료' 표시", tw: "在應用程式功能表中顯示「結束處理程序」"), crate::opt(Opt::NoKill) == 0, || flip(Opt::NoKill)),
             toggle(t!("Крупные карточки Alt+Tab", "Large Alt+Tab cards", ja: "Alt+Tab のカードを大きく", pt: "Cartões grandes no Alt+Tab", zh: "Alt+Tab 大卡片", es: "Tarjetas de Alt+Tab grandes", de: "Große Alt+Tab-Karten", fr: "Grandes vignettes Alt+Tab", tr: "Büyük Alt+Tab kartları", tw: "大型 Alt+Tab 卡片", ko: "Alt+Tab 미리 보기 크게 표시"), crate::opt(Opt::BigAltTab) != 0, || flip(Opt::BigAltTab)),
-            toggle(t!("Alt+Tab: выбор окна мышью при наведении", "Alt+Tab: hovering picks a window", ja: "Alt+Tab: ポインターを重ねて選択", pt: "Alt+Tab: passar o mouse seleciona", zh: "Alt+Tab：鼠标悬停即选中", es: "Alt+Tab: pasar el ratón elige una ventana", de: "Alt+Tab: Zeigen wählt ein Fenster aus", fr: "Alt+Tab : survolez pour sélectionner une fenêtre", tr: "Alt+Tab: üzerine gelince pencereyi seç", tw: "Alt+Tab：滑鼠懸停即選取視窗", ko: "Alt+Tab에서 마우스를 올려 창 선택"), crate::opt(Opt::NoAltHover) == 0, || flip(Opt::NoAltHover)),
+            toggle(t!("Alt+Tab: выбор окна мышью при наведении", "Alt+Tab: hovering picks a window", ja: "Alt+Tab: ポインターを重ねて選択", pt: "Alt+Tab: passar o mouse seleciona", zh: "Alt+Tab：鼠标悬停即选中", es: "Alt+Tab: pasar el ratón elige una ventana", de: "Alt+Tab: Zeigen wählt ein Fenster aus", fr: "Alt+Tab : survolez pour sélectionner une fenêtre", tr: "Alt+Tab: üzerine gelince pencereyi seç", tw: "Alt+Tab：滑鼠懸停即選取視窗", ko: "Alt+Tab에서 마우스를 올려 창 선택"), crate::opt(Opt::AltHover) != 0, || flip(Opt::AltHover)),
             head(t!("Уведомления", "Notifications", ja: "通知", pt: "Notificações", zh: "通知", es: "Notificaciones", de: "Benachrichtigungen", tr: "Bildirimler", tw: "通知", ko: "알림")),
-            toggle(t!("Всплывают у часов (без Проводника)", "Pop up by the clock (without Explorer)", ja: "時計のそばに表示 (エクスプローラーなし)", pt: "Aparecem perto do relógio (sem o Explorer)", zh: "在时钟旁弹出（无资源管理器时）", es: "Aparecen junto al reloj (sin el Explorador)", de: "Erscheinen an der Uhr (ohne Explorer)", fr: "Afficher près de l’horloge (sans l’Explorateur)", tr: "Saatin yanında bildirim aç (Explorer olmadan)", tw: "在時鐘旁彈出（無檔案總管時）", ko: "Explorer 없이 시계 옆에 알림 표시"), crate::opt(Opt::NoToasts) == 0, || flip(Opt::NoToasts)),
+            toggle(t!("Всплывают у часов (без Проводника)", "Pop up by the clock (without Explorer)", ja: "時計のそばに表示 (エクスプローラーなし)", pt: "Aparecem perto do relógio (sem o Explorer)", zh: "在时钟旁弹出（无资源管理器时）", es: "Aparecen junto al reloj (sin el Explorador)", de: "Erscheinen an der Uhr (ohne Explorer)", fr: "Afficher près de l’horloge (sans l’Explorateur)", tr: "Saatin yanında bildirim aç (Explorer olmadan)", tw: "在時鐘旁彈出（無檔案總管時）", ko: "Explorer 없이 시계 옆에 알림 표시"), !crate::quick::dnd(), || crate::quick::set_dnd(!crate::quick::dnd())),
             ]);
             v
         }
@@ -1356,7 +1396,6 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                     i18n::style::reset_all();
                     crate::OPTS.iter().for_each(|o| crate::set_opt(o.0, 0));
                     crate::barmon::set_chosen("");
-                    crate::set_power_shown(true);
                     crate::set_stick(false);
                     _ = std::fs::remove_file(crate::barmenu::file()); // the menu's order and the lock go back to their own defaults too
                     _ = std::fs::remove_file(crate::arrange::lock_file());

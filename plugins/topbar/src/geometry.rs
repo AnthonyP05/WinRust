@@ -185,8 +185,8 @@ pub(super) fn bar_h() -> i32 {
 }
 
 pub(super) fn lang_slot() -> i32 {
-    // topbar-no-lang.txt = 1: no label, and no slot for it either (paint() and the hit test then skip it).
-    if opt(Opt::NoLang) != 0 {
+    // the language stands in quick settings: no label here, and no slot for it either (paint() and the hit test then skip it)
+    if opt(Opt::BarLang) == 0 {
         return 0;
     }
     // A single CJK layout indicator needs less room than a three-letter tag.
