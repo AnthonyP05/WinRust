@@ -1,6 +1,6 @@
 use crate::paint::{destroy_fonts, frame, paint, refresh_fonts};
 use crate::state::*;
-use crate::{wide, APP};
+use crate::APP;
 use std::{mem::zeroed, ptr::null, time::Instant};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
@@ -105,14 +105,14 @@ fn apply_shortcut(hwnd: HWND, act: Action, s: Shortcut) {
 }
 
 unsafe fn show_row_menu(hwnd: HWND, act: Action, x: i32, y: i32) {
-    let m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING, 1, wide(t!("Изменить клавишу", "Change shortcut", ja: "ショートカットを変更", pt: "Alterar atalho", zh: "修改快捷键", tw: "變更快速鍵")).as_ptr());
-    AppendMenuW(m, MF_STRING, 2, wide(t!("Отключить", "Disable", ja: "無効にする", pt: "Desativar", zh: "禁用快捷键", tw: "停用")).as_ptr());
-    AppendMenuW(m, MF_STRING, 3, wide(t!("Сбросить по умолчанию", "Reset to default", ja: "既定に戻す", pt: "Restaurar padrão", zh: "恢复默认", tw: "重設為預設值")).as_ptr());
+    let items = [
+        (1, t!("Изменить клавишу", "Change shortcut", ja: "ショートカットを変更", pt: "Alterar atalho", zh: "修改快捷键", tw: "變更快速鍵")),
+        (2, t!("Отключить", "Disable", ja: "無効にする", pt: "Desativar", zh: "禁用快捷键", tw: "停用")),
+        (3, t!("Сбросить по умолчанию", "Reset to default", ja: "既定に戻す", pt: "Restaurar padrão", zh: "恢复默认", tw: "重設為預設值")),
+    ];
     let mut pt = POINT { x, y };
     ClientToScreen(hwnd, &mut pt);
-    let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, null());
-    DestroyMenu(m);
+    let cmd = winrust_common::menu::popup(hwnd, pt, APP.with_borrow(|a| a.dpi), &items);
     match cmd {
         1 => start_recording(hwnd, act),
         2 => apply_shortcut(hwnd, act, sc::NONE),
