@@ -3,7 +3,10 @@
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed},
+    sync::{
+        LazyLock, OnceLock,
+        atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed},
+    },
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, PostMessageW, RegisterWindowMessageW};
 
@@ -43,7 +46,13 @@ pub const SHARED_FILES: &[&str] = &[
 
 /// %ProgramData%\WinRust, where shared look and bar settings live.
 pub fn data_dir() -> Option<PathBuf> {
-    Some(PathBuf::from(crate::launch::program_data_dir()).join("WinRust"))
+    dir().map(Path::to_path_buf)
+}
+
+/// `data_dir`, for which Windows is asked only once: every `pal()` comes by here.
+fn dir() -> Option<&'static Path> {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    Some(DIR.get_or_init(|| PathBuf::from(crate::launch::program_data_dir()).join("WinRust")))
 }
 
 /// %ProgramData%\WinRust\`name`.
@@ -253,7 +262,7 @@ impl Flag {
         self.val.load(Relaxed) == 1
     }
     fn get(&self, default: impl FnOnce() -> bool) -> bool {
-        self.get_in(data_dir().as_deref(), default)
+        self.get_in(dir(), default)
     }
     fn set_in(&self, dir: Option<&Path>, on: bool) -> io::Result<()> {
         write_file_in(dir, self.file, if on { "1" } else { "0" })?;
@@ -296,7 +305,7 @@ impl CachedU8 {
         self.val.load(Relaxed)
     }
     fn get(&self, parse: impl FnOnce(Option<String>) -> u8) -> u8 {
-        self.get_in(data_dir().as_deref(), parse)
+        self.get_in(dir(), parse)
     }
     fn set_in(&self, dir: Option<&Path>, val: u8, text: &str) -> io::Result<()> {
         write_file_in(dir, self.file, text)?;
@@ -333,7 +342,7 @@ impl<T: Clone> Cached<T> {
         slot.clone()
     }
     fn get(&self, parse: impl FnOnce(Option<&str>) -> T) -> T {
-        self.get_in(data_dir().as_deref(), parse)
+        self.get_in(dir(), parse)
     }
     fn store(&self, val: T) {
         *self.val.lock().unwrap_or_else(|e| e.into_inner()) = val;
@@ -611,7 +620,10 @@ fn base_pal() -> &'static Pal {
 
 pub fn pal() -> &'static Pal {
     let base = base_pal();
-    let Some(o) = custom_colors() else { return base };
+    custom_colors().map_or(base, |o| kept_pal(base, o))
+}
+
+fn kept_pal(base: &'static Pal, o: [u32; 7]) -> &'static Pal {
     // one leaked copy per (style, overrides): a handful at most, and pal() has to hand out a reference
     static CACHE: std::sync::Mutex<Vec<(usize, [u32; 7], &'static Pal)>> = std::sync::Mutex::new(Vec::new());
     let key = base as *const Pal as usize;
@@ -660,12 +672,14 @@ fn legible_pal(base: &Pal, mut o: [u32; 7]) -> Pal {
 
 /// The palette and the light colour for its text, where the style's own text cannot be read on the user's background:
 /// Windows 11's light style over a dark one. A text colour the user picked stays.
-fn unlit() -> Option<(&'static Pal, u32)> {
-    if style() != Style::Win11Light || custom_colors()?[5] != u32::MAX {
+pub(crate) fn unlit() -> Option<(&'static Pal, u32)> {
+    if style() != Style::Win11Light {
         return None;
     }
-    let p = pal();
-    (contrast(p.text, p.bg) < 3.0).then(|| (p, base_pal().bg))
+    let own = custom_colors().filter(|o| o[5] == u32::MAX)?;
+    let base = base_pal();
+    let p = kept_pal(base, own);
+    (contrast(p.text, p.bg) < 3.0).then_some((p, base.bg))
 }
 
 /// The colour for text of colour `c` that stands on `behind`. It is `c`, except in Windows 11's light style on a dark
@@ -680,23 +694,31 @@ pub fn ink(c: u32, behind: u32) -> u32 {
 /// # Safety
 /// `dc` must be a valid device context.
 pub unsafe fn ink_at(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: windows_sys::Win32::Foundation::RECT, format: u32, c: u32) -> u32 {
-    use windows_sys::Win32::Graphics::Gdi::{CLR_INVALID, DT_CENTER, DT_RIGHT, GetClipBox, GetPixel};
+    use windows_sys::Win32::Graphics::Gdi::{CLR_INVALID, GetClipBox, GetPixel};
     let Some((p, light)) = unlit() else { return c };
     unsafe {
         let mut seen = r;
         GetClipBox(dc, &mut seen);
-        let (left, right) = (r.left.max(seen.left), r.right.min(seen.right) - 1);
-        let x = if format & DT_CENTER != 0 { (left + right) / 2 } else if format & DT_RIGHT != 0 { right } else { left };
-        match GetPixel(dc, x, (r.top.max(seen.top) + r.bottom.min(seen.bottom)) / 2) {
+        seen = windows_sys::Win32::Foundation::RECT { left: r.left.max(seen.left), top: r.top.max(seen.top), right: r.right.min(seen.right), bottom: r.bottom.min(seen.bottom) };
+        let (x, y) = spot(seen, format);
+        match GetPixel(dc, x, y) {
             CLR_INVALID => c, // nothing of it shows
             behind => lit(c, behind, p, light),
         }
     }
 }
 
+/// The place that tells what a text with the DT_ flags `format` stands on, `seen` being the part of its box that shows.
+pub(crate) fn spot(seen: windows_sys::Win32::Foundation::RECT, format: u32) -> (i32, i32) {
+    use windows_sys::Win32::Graphics::Gdi::{DT_CENTER, DT_RIGHT};
+    let (left, right) = (seen.left, seen.right - 1);
+    let x = if format & DT_CENTER != 0 { (left + right) / 2 } else if format & DT_RIGHT != 0 { right } else { left };
+    (x, (seen.top + seen.bottom) / 2)
+}
+
 /// `c` with the text colour in it exchanged for `light`. `c` may be the text colour itself or a shade of it: blended with
 /// the background (dimmed, disabled, fading in) or with the accent (under the pointer).
-fn lit(c: u32, behind: u32, p: &Pal, light: u32) -> u32 {
+pub(crate) fn lit(c: u32, behind: u32, p: &Pal, light: u32) -> u32 {
     if contrast(p.text, behind) >= 3.0 || contrast(c, behind) >= 3.0 {
         return c;
     }
@@ -725,10 +747,15 @@ fn lit(c: u32, behind: u32, p: &Pal, light: u32) -> u32 {
 
 /// The contrast of two colours as WCAG counts it: 1 (the same) to 21 (black and white); under 3 nothing is legible.
 fn contrast(a: u32, b: u32) -> f32 {
-    let lin = |v: u32| match (v & 255) as f32 / 255.0 {
-        s if s <= 0.04045 => s / 12.92,
-        s => ((s + 0.055) / 1.055).powf(2.4),
-    };
+    // worked out once for the 256 values there are: it is asked for every text drawn
+    static LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
+        std::array::from_fn(|v| match v as f32 / 255.0 {
+            s if s <= 0.04045 => s / 12.92,
+            s => ((s + 0.055) / 1.055).powf(2.4),
+        })
+    });
+    let linear = &*LINEAR;
+    let lin = |v: u32| linear[(v & 255) as usize];
     let bright = |c: u32| 0.2126 * lin(c) + 0.7152 * lin(c >> 8) + 0.0722 * lin(c >> 16) + 0.05;
     let (a, b) = (bright(a), bright(b));
     a.max(b) / a.min(b)

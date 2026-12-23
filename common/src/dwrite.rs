@@ -44,7 +44,7 @@ use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, BitBlt, COMPLEXREGION, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DIBSECTION,
     DT_CALCRECT, DeleteDC, DeleteObject, DrawTextW, GdiFlush, GetClipBox, GetCurrentObject, GetObjectW, HBITMAP, HDC, LOGFONTW,
-    LPtoDP, NULLREGION, OBJ_BITMAP, OBJ_FONT, SRCCOPY, SelectObject, SetTextColor,
+    LPtoDP, NULLREGION, OBJ_BITMAP, OBJ_FONT, PtVisible, SRCCOPY, SelectObject, SetTextColor,
 };
 use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 
@@ -642,9 +642,56 @@ fn empty(r: RECT) -> bool {
     r.left >= r.right || r.top >= r.bottom
 }
 
-/// The pixels behind `dc` when a 32-bit DIB section, drawn without scaling, is selected into it: where they are, how far
-/// `area` (in the coordinates of `dc`) is moved in them, and the part of `area` that may be drawn to, in pixels.
-unsafe fn dib_pixels(dc: HDC, area: RECT) -> Option<(Pixels, (i32, i32), RECT)> {
+/// What a text is drawn over.
+#[derive(Clone, Copy)]
+struct Under {
+    px: Pixels,
+    /// How far the coordinates of the device context are moved in `px`.
+    by: (i32, i32),
+    /// The part that may be drawn to, in pixels.
+    seen: RECT,
+    /// `px` is a copy in the scratch picture and has to be put back.
+    copy: bool,
+}
+
+impl Under {
+    /// The part `area` of `dc`: its own pixels, or a copy when it is a window or a device bitmap.
+    unsafe fn of(dc: HDC, area: RECT, scratch: &mut Scratch) -> Option<Under> {
+        if let Some(own) = unsafe { dib_pixels(dc, area) } {
+            return Some(own);
+        }
+        let (w, h) = (area.right - area.left, area.bottom - area.top);
+        unsafe {
+            if !scratch.fit(w, h) || BitBlt(scratch.dc, 0, 0, w, h, dc, area.left, area.top, SRCCOPY) == 0 {
+                return None;
+            }
+            GdiFlush();
+        }
+        let px = Pixels { bits: scratch.bits as *mut u8, stride: scratch.w as isize * 4 };
+        Some(Under { px, by: (-area.left, -area.top), seen: RECT { left: 0, top: 0, right: w, bottom: h }, copy: true })
+    }
+
+    /// The colour a text in `r` with the DT_ flags `format` stands on, as `style::ink_at` finds it. None: nothing of it shows.
+    unsafe fn behind(&self, dc: HDC, r: RECT, format: u32) -> Option<u32> {
+        let mut seen = meet(moved(self.seen, (-self.by.0, -self.by.1)), r);
+        let mut kind = 0;
+        if self.copy {
+            let mut clip = RECT::default();
+            kind = unsafe { GetClipBox(dc, &mut clip) };
+            seen = meet(seen, clip);
+        }
+        let (x, y) = crate::style::spot(seen, format);
+        if empty(seen) || kind == COMPLEXREGION && unsafe { PtVisible(dc, x, y) } == 0 {
+            return None;
+        }
+        let at = (y + self.by.1) as isize * self.px.stride + (x + self.by.0) as isize * 4;
+        let [b, g, r, _] = unsafe { self.px.bits.offset(at).cast::<[u8; 4]>().read() };
+        Some(u32::from_le_bytes([r, g, b, 0]))
+    }
+}
+
+/// The pixels behind `dc` when a 32-bit DIB section, drawn without scaling, is selected into it.
+unsafe fn dib_pixels(dc: HDC, area: RECT) -> Option<Under> {
     unsafe {
         let mut d: DIBSECTION = zeroed();
         let n = GetObjectW(GetCurrentObject(dc, OBJ_BITMAP as u32), size_of::<DIBSECTION>() as i32, &mut d as *mut _ as *mut c_void);
@@ -666,29 +713,19 @@ unsafe fn dib_pixels(dc: HDC, area: RECT) -> Option<(Pixels, (i32, i32), RECT)> 
         }
         GdiFlush(); // what GDI still has to draw here comes first
         let seen = meet(moved(area, by), RECT { left: 0, top: 0, right: d.dsBm.bmWidth, bottom: d.dsBm.bmHeight });
-        Some((Pixels { bits: d.dsBm.bmBits as *mut u8, stride: d.dsBm.bmWidthBytes as isize }, by, seen))
+        Some(Under { px: Pixels { bits: d.dsBm.bmBits as *mut u8, stride: d.dsBm.bmWidthBytes as isize }, by, seen, copy: false })
     }
 }
 
-/// Blends `ink`, its box's corner at `at`, into the part `area` of `dc`.
-unsafe fn put_ink(ink: &Ink, mode: Mode, scratch: &mut Scratch, dc: HDC, at: (i32, i32), area: RECT) -> bool {
+/// Blends `ink`, its box's corner at `at`, into the part `area` of `dc`. `under` is that part, when it is at hand.
+unsafe fn put_ink(ink: &Ink, mode: Mode, scratch: &mut Scratch, dc: HDC, at: (i32, i32), area: RECT, under: Option<Under>) -> bool {
     if empty(area) || ink.spans.is_empty() {
         return true;
     }
     unsafe {
-        if let Some((px, by, seen)) = dib_pixels(dc, area) {
-            ink.blend(px, (at.0 + by.0, at.1 + by.1), seen, mode);
-            return true;
-        }
-        // a window or a device bitmap: fetch the background, blend, put it back
-        let (w, h) = (area.right - area.left, area.bottom - area.top);
-        if !scratch.fit(w, h) || BitBlt(scratch.dc, 0, 0, w, h, dc, area.left, area.top, SRCCOPY) == 0 {
-            return false;
-        }
-        GdiFlush();
-        let px = Pixels { bits: scratch.bits as *mut u8, stride: scratch.w as isize * 4 };
-        ink.blend(px, (at.0 - area.left, at.1 - area.top), RECT { left: 0, top: 0, right: w, bottom: h }, mode);
-        BitBlt(dc, area.left, area.top, w, h, scratch.dc, 0, 0, SRCCOPY) != 0
+        let Some(u) = under.or_else(|| Under::of(dc, area, scratch)) else { return false };
+        ink.blend(u.px, (at.0 + u.by.0, at.1 + u.by.1), u.seen, mode);
+        !u.copy || BitBlt(dc, area.left, area.top, area.right - area.left, area.bottom - area.top, scratch.dc, 0, 0, SRCCOPY) != 0
     }
 }
 
@@ -725,9 +762,9 @@ pub unsafe fn draw_text_clipped(
     if text.is_empty() || empty(r) || empty(clip) {
         return true;
     }
-    let color = unsafe { crate::style::ink_at(dc, meet(r, clip), flags, color) };
+    let by_gdi = || unsafe { gdi_fallback(dc, text, r, crate::style::ink_at(dc, meet(r, clip), flags, color), flags) };
     let Some(spec) = (unsafe { active_font(dc) }) else {
-        unsafe { gdi_fallback(dc, text, r, color, flags) };
+        by_gdi();
         return false;
     };
     let parsed = parse_flags(flags);
@@ -735,7 +772,7 @@ pub unsafe fn draw_text_clipped(
         let Some(eng) = slot.as_mut() else {
             return false;
         };
-        let done = unsafe { eng.draw(dc, text, FormatKey::new(spec, parsed), r, clip, color, parsed.no_clip) };
+        let done = unsafe { eng.draw(dc, text, FormatKey::new(spec, parsed), r, clip, color, flags) };
         if done.is_none() {
             *slot = None; // start over with new objects next time
         }
@@ -743,7 +780,7 @@ pub unsafe fn draw_text_clipped(
     });
 
     if !ok {
-        unsafe { gdi_fallback(dc, text, r, color, flags) };
+        by_gdi();
     }
     ok
 }
@@ -751,14 +788,23 @@ pub unsafe fn draw_text_clipped(
 impl Engine {
     /// None: Direct2D failed. Some(false): it works, but `dc` could not be drawn to.
     #[allow(clippy::too_many_arguments)]
-    unsafe fn draw(&mut self, dc: HDC, text: &str, key: FormatKey, r: RECT, clip: RECT, color: u32, no_clip: bool) -> Option<bool> {
+    unsafe fn draw(&mut self, dc: HDC, text: &str, key: FormatKey, r: RECT, clip: RECT, mut color: u32, flags: u32) -> Option<bool> {
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         let at = (r.left, r.top);
+        let no_clip = parse_flags(flags).no_clip;
         let clip = if no_clip { clip } else { meet(clip, r) };
+        // `style::ink_at` with the pixels the text is blended with: a window takes as long to tell one of them as all
+        let mut under = None;
+        if let Some((p, light)) = crate::style::unlit().filter(|_| !empty(clip)) {
+            under = unsafe { Under::of(dc, clip, &mut self.scratch) };
+            if let Some(behind) = under.and_then(|u| unsafe { u.behind(dc, r, flags) }) {
+                color = crate::style::lit(color, behind, p, light);
+            }
+        }
         let mode = Mode::of(text, PREMULTIPLIED.get());
         let k = InkKey { fmt: key, text: text.to_string(), w, h, color, mode, no_clip };
         if let Some(ink) = self.inks.get(&k, Ink::bytes) {
-            return Some(unsafe { put_ink(ink, mode, &mut self.scratch, dc, at, clip) });
+            return Some(unsafe { put_ink(ink, mode, &mut self.scratch, dc, at, clip, under) });
         }
         let fmt = unsafe { self.format(k.fmt.clone()) }?.clone();
         let full = unsafe { self.ink_box(&k, &fmt) }?;
@@ -770,7 +816,8 @@ impl Engine {
         } else {
             unsafe { self.render(&k, &fmt, area) }?
         };
-        let done = unsafe { put_ink(&ink, mode, &mut self.scratch, dc, at, clip) };
+        let under = under.filter(|u| !u.copy); // the ink was rendered in the scratch picture
+        let done = unsafe { put_ink(&ink, mode, &mut self.scratch, dc, at, clip, under) };
         if keep {
             let bytes = ink.bytes() + 2 * text.len();
             self.inks.put(k, ink, bytes);
@@ -801,9 +848,8 @@ pub unsafe fn draw_text_batch(
             if text.is_empty() || empty(at) || empty(bounds) {
                 continue;
             }
-            let color = unsafe { crate::style::ink_at(dc, at, flags, color) };
             let spec = FontSpec { face: face.to_string(), px: px.max(1), weight, italic: false };
-            match unsafe { eng.draw(dc, text, FormatKey::new(spec, parsed), at, bounds, color, parsed.no_clip) } {
+            match unsafe { eng.draw(dc, text, FormatKey::new(spec, parsed), at, bounds, color, flags) } {
                 Some(true) => {}
                 Some(false) => return false,
                 None => {
@@ -970,6 +1016,51 @@ mod tests {
         assert_eq!(Mode::of("a\u{1F600}", false), Mode::Solid);
         assert_eq!(Mode::of("\u{2192}", false), Mode::Solid); // an arrow
         assert_eq!(Mode::of("\u{1F600}", true), Mode::SeeThrough);
+    }
+
+    /// The colour behind a text, from the pixels at hand, is the one `GetPixel` tells: from a DIB's own pixels and from a
+    /// copy, with a moved origin and a clip region.
+    #[test]
+    fn the_colour_behind_is_the_one_the_device_tells() {
+        use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleBitmap, ExcludeClipRect, GetDC, GetPixel, IntersectClipRect, ReleaseDC, SetWindowOrgEx};
+        const W: i32 = 40;
+        const H: i32 = 12;
+        unsafe {
+            let desk = GetDC(null_mut());
+            let (mut dib, mut scratch) = (Scratch::NONE, Scratch::NONE);
+            assert!(dib.fit(W, H));
+            dib.rows(H).iter_mut().enumerate().for_each(|(i, p)| *p = 0x5500_0000 | (i as u32 * 0x1_0305));
+            let (dc, ddb) = (CreateCompatibleDC(desk), CreateCompatibleBitmap(desk, W, H));
+            SelectObject(dc, ddb as _);
+            BitBlt(dc, 0, 0, W, H, dib.dc, 0, 0, SRCCOPY);
+            for (dc, own) in [(dib.dc, true), (dc, false)] {
+                for step in 0..3 {
+                    SetWindowOrgEx(dc, 7, 7, null_mut());
+                    match step {
+                        1 => _ = IntersectClipRect(dc, 13, 9, 30, 16),
+                        2 => _ = ExcludeClipRect(dc, 20, 11, 23, 14), // a hole in the middle
+                        _ => {}
+                    }
+                    let r = RECT { left: 10, top: 8, right: 41, bottom: 18 };
+                    let mut under = vec![Under::of(dc, r, &mut scratch).unwrap()];
+                    let mut clip = zeroed();
+                    GetClipBox(dc, &mut clip);
+                    if own && step < 2 { // never with a hole
+                        let px = Pixels { bits: dib.bits as *mut u8, stride: W as isize * 4 };
+                        under.push(Under { px, by: (-7, -7), seen: moved(meet(r, clip), (-7, -7)), copy: false });
+                    }
+                    for (u, format) in under.iter().flat_map(|u| [0, FLAG_CENTER, FLAG_RIGHT].map(|f| (u, f))) {
+                        let (x, y) = crate::style::spot(meet(r, clip), format);
+                        assert_eq!(u.behind(dc, r, format).unwrap_or(u32::MAX), GetPixel(dc, x, y), "copy {}, step {step}, {format}", u.copy);
+                    }
+                }
+                let gone = RECT { left: 60, top: 8, right: 70, bottom: 18 };
+                assert_eq!(Under::of(dc, gone, &mut scratch).and_then(|u| u.behind(dc, gone, 0)), None);
+            }
+            DeleteDC(dc);
+            DeleteObject(ddb as _);
+            ReleaseDC(null_mut(), desk);
+        }
     }
 
     /// Off screen: the kept ink gives the same pixels as the first drawing, moved origins and clip regions work, and a device
