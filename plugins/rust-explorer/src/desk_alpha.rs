@@ -1094,6 +1094,74 @@ mod tests {
         assert_eq!(wrap_label("ABCDE\u{20000}\u{6587}", 50, 2, &measure), ["ABCDE", "\u{20000}\u{6587}"]);
     }
 
+    /// Wallpaper Engine closes and the desktop shows its own picture again: the WorkerW behind the icons paints that
+    /// picture, and must not paint it over them. A selection frame stands in for the icons.
+    #[test]
+    fn icons_stay_when_a_live_wallpaper_closes() {
+        use windows_sys::Win32::System::{LibraryLoader::GetModuleHandleW, StationsAndDesktops::{CreateDesktopW, SetThreadDesktop}};
+        unsafe fn pump() {
+            let mut msg: MSG = std::mem::zeroed();
+            for _ in 0..500 {
+                if PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) == 0 { return; }
+                DispatchMessageW(&msg);
+            }
+        }
+        unsafe fn at(h: HWND, x: i32, y: i32) -> u32 { let dc = GetDC(h); let c = GetPixel(dc, x, y); ReleaseDC(h, dc); c }
+        // on a desktop of its own, so nothing shows up on the screen; the thread keeps the shared state apart from other tests
+        std::thread::spawn(|| unsafe {
+            let desk = CreateDesktopW(w(&format!("DeskAlpha{}", std::process::id())).as_ptr(), ptr::null(), ptr::null(), 0, GENERIC_ALL, ptr::null());
+            assert!(!desk.is_null() && SetThreadDesktop(desk) != 0);
+            ui::gdiplus_start();
+            let inst = GetModuleHandleW(ptr::null());
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(desk::workerw_proc), hInstance: inst, lpszClassName: w("WorkerW").as_ptr(), ..std::mem::zeroed() });
+            let child = |class: &str, parent: HWND, style: u32| CreateWindowExW(0, w(class).as_ptr(), ptr::null(), style | WS_VISIBLE, 0, 0, 400, 300, parent, ptr::null_mut(), inst, ptr::null());
+            let top = child("STATIC", ptr::null_mut(), WS_POPUP);
+            let list = child("SysListView32", top, WS_CHILD | LVS_ICON);
+            assert!(!top.is_null() && !list.is_null());
+
+            let scr = GetDC(top);
+            let (wall, mem) = (CreateCompatibleBitmap(scr, 400, 300), CreateCompatibleDC(scr));
+            let old = SelectObject(mem, wall as HGDIOBJ);
+            let green = CreateSolidBrush(0x0000_8000);
+            FillRect(mem, &RECT { left: 0, top: 0, right: 400, bottom: 300 }, green);
+            SelectObject(mem, old); DeleteDC(mem); ReleaseDC(top, scr); DeleteObject(green as HGDIOBJ);
+            WALL.set((wall as isize, 400, 300));
+
+            attach(list);
+            STATE.with_borrow_mut(|s| s.marquee = Some((POINT { x: 50, y: 50 }, POINT { x: 250, y: 200 })));
+            render_core(list, None, None);
+            pump();
+            let drawn = at(list, 100, 100);
+            assert_eq!(at(list, 300, 250), 0x0000_8000, "the picture");
+            assert_ne!(drawn, 0x0000_8000, "the frame on it");
+
+            for round in 0..2 {
+                desk::spawn_workerw(top);
+                let ww = FindWindowExW(top, ptr::null_mut(), w("WorkerW").as_ptr(), ptr::null());
+                pump();
+                assert_eq!(at(list, 100, 100), drawn, "WorkerW asked for, no wallpaper in it yet, round {round}");
+                let wallpaper = child("STATIC", ww, WS_CHILD);
+                desk::check_live(top, list);
+                assert!(LIVE_MODE.get());
+                assert_eq!(GetWindowLongW(ww, GWL_STYLE) as u32 & WS_CLIPSIBLINGS, 0, "a live wallpaper has the whole desktop");
+                pump();
+                DestroyWindow(wallpaper);
+                pump();
+                desk::check_live(top, list);
+                assert!(!LIVE_MODE.get());
+                pump();
+                assert_eq!(at(list, 100, 100), drawn, "after the wallpaper closed, round {round}");
+                InvalidateRect(top, ptr::null(), 1); // what a new picture does
+                RedrawWindow(ww, ptr::null(), ptr::null_mut(), RDW_INVALIDATE | RDW_ERASE);
+                pump();
+                assert_eq!(at(list, 100, 100), drawn, "after WorkerW painted once more, round {round}");
+            }
+            DestroyWindow(top);
+            WALL.set((0, 0, 0));
+            DeleteObject(wall as HGDIOBJ);
+        }).join().unwrap();
+    }
+
     #[test]
     fn marquee_rect_normalizes_and_intersects() {
         let r = norm_rect(POINT { x: 200, y: 150 }, POINT { x: 50, y: 40 });
