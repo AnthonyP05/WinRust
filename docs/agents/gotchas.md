@@ -88,9 +88,11 @@ program. No WM_DRAWITEM comes, the menu stays white but for the rows the pointer
 - Give every `TrackPopupMenu` / `TrackPopupMenuEx` `TPM_NOANIMATION`. Without `TPM_NONOTIFY`: that one also keeps back the messages below.
 - The flag does not reach submenus. A window procedure that owns some hands its messages to `winrust_common::menu::paint_opened`,
   which has them painted once more.
-- Menus of other programs (tray icons: Epic Games, Wallpaper Engine) are white as well. topbar has every menu that comes up painted once
-  more by its own program (`plugins/topbar/src/white_menus.rs`). That covers the first menu of a menu bar too, for which `paint_opened` comes too early.
-- A menu that fades is WS_EX_LAYERED until it is done. What is drawn before that is gone when the fade ends, so ask for the painting after it.
+- Menus of other programs (tray icons: Epic Games, Wallpaper Engine) are white as well. topbar ends the fade of every menu that comes up and has
+  it painted once more by its own program (`plugins/topbar/src/white_menus.rs`). That covers the first menu of a menu bar too, for which
+  `paint_opened` comes too early.
+- A menu that fades is WS_EX_LAYERED until it is done; taking that style away ends the fade. What is drawn before the end is gone after it, so
+  ask for the painting then.
 - To see it without a screen: count the WM_DRAWITEMs of a menu opened on a desktop of its own (`CreateDesktop`). That shows the fault, not that
-  a repair works: rows drawn during the fade count too. Look at the screen for that (`white_menus_are_filled`, by hand).
+  a repair works: rows drawn during the fade count too. Look at the screen for that (`menus_are_there_at_once`, by hand).
 - The fade is the Windows setting "Fade or slide menus into view" (SPI_SETMENUANIMATION). It is the user's: we only read it.

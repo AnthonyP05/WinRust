@@ -74,7 +74,7 @@ The taskbar replacement. `main.rs` holds types, shared state, the window procedu
 | `tray.rs` | the tray host and its icons |
 | `tray_icon.rs` | The rule for a tray icon update (NIF_ICON), kept free of Windows types so it can be tested on any host. |
 | `widgets.rs` | widgets: the built-in processor and memory ones (#205) and the mods'. The `widget` blocks of the mods run in r |
-| `white_menus.rs` | other programs' menus whose rows Windows forgets to have drawn: painted once more when they have faded in |
+| `white_menus.rs` | other programs' menus open at once: ends Windows' fade and has them painted, which Windows can forget |
 | `wmi.rs` | WMI over COM: what used to be a PowerShell `Get-CimInstance` (~0.5 s and a new process per call). / Connects t |
 | `workarea.rs` | The strip the bar reserves on a monitor: pure geometry, kept apart from the Win32 code so it also compiles and |
 

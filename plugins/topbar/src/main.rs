@@ -95,7 +95,7 @@ mod winkeys; // Win+arrow keys without Explorer: the snap table and its geometry
 mod jump; // the apps' own jump lists in the right-click menu
 mod gesture; // three-finger touchpad swipes: the rule, pure (host-tested)
 mod touchpad; // the touchpad's contacts through Raw Input, for those swipes
-mod white_menus; // other programs' menus whose rows Windows forgets to have drawn
+mod white_menus; // other programs' menus open at once, with all their rows
 #[cfg(test)]
 mod load; // what the bar's repeated work costs, measured by hand
 use geometry::*;
