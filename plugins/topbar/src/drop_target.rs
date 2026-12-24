@@ -311,7 +311,7 @@ unsafe fn dwell(bar: isize, h: i32) {
 }
 
 /// Timer of `poll`: runs only while the left button is held.
-pub(crate) const TIMER: usize = 47;
+pub(crate) const TIMER: usize = 48;
 
 /// The bar is no drop target, and has to notice a drag over it by itself.
 pub(crate) fn needs_watch() -> bool {

@@ -250,7 +250,7 @@ const WIN_MIN: u32 = WM_APP + 25; // posted by the keyboard hook with no explore
 const WIN_EMOJI: u32 = WM_APP + 23; // not 22: that is START_CHANGED // posted by the keyboard hook: Win+. / Win+; with no explorer (#581)
 const EXPLORER_GONE: u32 = WM_APP + 24; // posted by watch_explorer: the process of explorer's taskbar ended
 const CLOSE_HOST: u32 = WM_APP + 27; // sent by close_bar: wp 0 = release host for Explorer, 1 = restore after rollback
-const HOST_TIMER: usize = 45; // tray host gone with explorer: is the new explorer the shell yet (host_back)
+const HOST_TIMER: usize = 49; // tray host gone with explorer: is the new explorer the shell yet (host_back)
 const SNIP: u32 = WM_APP + 13; // posted by the keyboard hook: PrtSc / Win+Shift+S with no explorer to handle them
 static EXPLORER_UP: AtomicBool = AtomicBool::new(true); // explorer's taskbar exists (it handles PrtSc itself then); refreshed by the bar
 
@@ -2307,6 +2307,37 @@ mod opacity_tests {
         assert_eq!(composite_pixel(bg, bg, 128), 0x8032_1908);
         assert_eq!(composite_pixel(bg, 0x00FF_FFFF, 128), 0xFFFF_FFFF); // text
         assert_eq!(composite_pixel(bg, 0xFF10_2030, 128), 0xFF10_2030); // an icon pixel
+    }
+
+    /// Timers of the bar's window with the same number: only the first arm of `wndproc` ever runs, at the pace of both.
+    #[test]
+    fn every_timer_of_the_bar_has_its_own_number() {
+        let named = [("FLASH_TIMER", FLASH_TIMER), ("LANG_TIMER", LANG_TIMER), ("HOST_TIMER", HOST_TIMER), ("drop_target::TIMER", drop_target::TIMER)];
+        let mut seen: Vec<(usize, &str)> = Vec::new();
+        for arm in include_str!("main.rs").lines().filter_map(|l| l.trim_start().strip_prefix("WM_TIMER if wp == ")) {
+            let cond = arm.split(" =>").next().unwrap();
+            let name = cond.split(' ').next().unwrap();
+            let id = name.parse().unwrap_or_else(|_| named.iter().find(|n| n.0 == name).unwrap_or_else(|| panic!("{name}: add it to the names above")).1);
+            // the same number twice is fine only where the first arm asks for more (`2 && mac_dock()`)
+            assert!(!seen.iter().any(|s| s.0 == id && !s.1.contains("&&")), "timer {id} of `{cond}` is taken");
+            seen.push((id, cond));
+        }
+        assert!(seen.len() > 15, "the arms were not found");
+    }
+
+    /// A mouse button held anywhere starts the timer that looks for a drag, every 80 ms: it leaves the blink alone.
+    #[test]
+    fn a_held_mouse_button_does_not_speed_up_the_blink() {
+        unsafe {
+            let w = CreateWindowExW(WS_EX_TOOLWINDOW, wide("STATIC").as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), null_mut(), null());
+            FLASH.with_borrow_mut(|f| f.push(w));
+            FLASH_ON.set(true);
+            wndproc(w, WM_TIMER, drop_target::TIMER, 0);
+            assert!(FLASH_ON.get());
+            wndproc(w, WM_TIMER, FLASH_TIMER, 0);
+            assert!(!FLASH_ON.get(), "its own timer does blink it");
+            DestroyWindow(w);
+        }
     }
 
     /// The window must keep getting WM_PAINT and take each mode in turn, or the bar would stay invisible.
