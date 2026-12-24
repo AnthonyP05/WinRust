@@ -184,7 +184,7 @@ unsafe fn reset_section(h: HWND, s: usize) {
     match s {
         0 => {
             st::Theme { name: String::new(), style: Style::Normal, colors: [u32::MAX; 7], opacity: 100 }.apply();
-            off!(Opt::PreviewGlass);
+            off!(Opt::PreviewGlass, Opt::Outline);
             relook(false);
         }
         1 => {
@@ -858,6 +858,10 @@ unsafe fn rows(s: usize) -> Vec<Row> {
             }
             v.push(Row::new(t!("Вернуть цвета темы", "Back to the theme's colors", ja: "テーマの色に戻す", pt: "Voltar às cores do tema", zh: "恢复主题颜色", es: "Volver a los colores del tema", de: "Zurück zu den Farben des Designs", fr: "Rétablir les couleurs du thème", tr: "Temanın renklerine dön", tw: "還原為佈景主題色彩", ko: "테마 색상으로 되돌리기"), Kind::Danger, |_| {
                 st::reset_custom();
+                relook(false);
+            }));
+            v.push(toggle(t!("Тонкая рамка вокруг панели и её окон", "Thin outline around the bar and its panels", ja: "バーとパネルの細い枠線", pt: "Contorno fino ao redor da barra e dos painéis", zh: "任务栏及其面板的细边框", es: "Contorno fino alrededor de la barra y sus paneles", de: "Dünner Rahmen um die Leiste und ihre Fenster", fr: "Fin contour autour de la barre et de ses panneaux", tr: "Çubuğun ve panellerinin çevresinde ince çizgi", tw: "工作列及其面板的細邊框", ko: "작업 표시줄과 패널의 얇은 테두리"), opt(Opt::Outline) != 0, || {
+                flip(Opt::Outline);
                 relook(false);
             }));
             v.push(head(t!("Прозрачность", "Transparency", ja: "透明度", pt: "Transparência", zh: "透明度", es: "Transparencia", de: "Transparenz", fr: "Transparence", tr: "Saydamlık", tw: "透明度", ko: "투명도")));

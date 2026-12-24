@@ -392,11 +392,16 @@ unsafe fn replace_dc_bitmap(dc: HDC, old: HBITMAP, next: HBITMAP) -> HBITMAP {
     next
 }
 
+/// The colour of the thin line around a window of the bar: `line` while the outline is switched on, else nothing to be seen.
+pub(crate) fn rim(line: u32) -> u32 {
+    if opt(Opt::Outline) != 0 { line } else { pal().bg }
+}
+
 /// The bar's background for this size, side and style, redrawn only when one of them changes.
 pub(super) unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
     let h = cr.bottom;
     let p = pal();
-    let key = key_of((cr.right, h, vert(), at_top(), i18n::style::side() == i18n::style::Side::Left, style().light(), format!("{:?}", style()), [p.bg, p.text, p.line, p.accent], SCALE.get().to_bits()));
+    let key = key_of((cr.right, h, vert(), at_top(), i18n::style::side() == i18n::style::Side::Left, style().light(), format!("{:?}", style()), [p.bg, p.text, p.line, p.accent, opt(Opt::Outline)], SCALE.get().to_bits()));
     let (mut dc, mut bmp, k) = BG.get();
     if k == key && !dc.is_null() {
         return dc;
@@ -424,6 +429,9 @@ pub(super) unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
         }
     }
     winrust_common::style::backdrop(dc, cr, sc(100) as f32 / 100.0);
+    if opt(Opt::Outline) == 0 {
+        return dc;
+    }
     if vert() {
         // the hairline faces the windows
         let x = if i18n::style::side() == i18n::style::Side::Left { cr.right - 1 } else { 0 };

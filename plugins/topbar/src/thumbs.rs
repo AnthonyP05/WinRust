@@ -247,7 +247,7 @@ unsafe fn paint_cards(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[Option<T
         return;
     };
     let mem = frame.dc();
-    fill(mem, r, pal().line, sc(18));
+    fill(mem, r, rim(pal().line), sc(18));
     fill(mem, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, sc(18));
     let f = CreateFontW(-sc(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(ui_face()).as_ptr());
     let of = SelectObject(mem, f);
@@ -649,7 +649,7 @@ unsafe fn paint_pv(host: HWND, p: &PvState) {
         return;
     };
     let mem = frame.dc();
-    fill(mem, r, pal().line, sc(18));
+    fill(mem, r, rim(pal().line), sc(18));
     fill(mem, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, sc(18));
     let f = CreateFontW(-sc(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(ui_face()).as_ptr());
     let of = SelectObject(mem, f);
