@@ -86,3 +86,4 @@ The bar runs all day, so nothing may run while nothing changes:
 - An animation says what moves with `paint::drawn(from, to)` right after drawing it; the next picture then redraws only that. Without it the whole bar is drawn again, up to 240 times a second.
 - Readings only the bar shows are skipped while `unseen()` and read again by `fresh_status` when it comes back.
 - Timer 3 (`fs_watch`) compares a few cheap values and calls `fs_update` only for a new one. What `fs_update` starts to depend on has to be in `Look`, or can wait for the 1 s tick.
+- A new timer of the bar's window needs a number no arm of `wndproc` has yet (a test checks): of two arms with one number only the first ever runs, at the pace of both.
