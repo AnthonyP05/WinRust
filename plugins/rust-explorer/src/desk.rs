@@ -316,7 +316,7 @@ pub unsafe fn spawn_workerw(h: HWND) {
     if WORKERW.get() != 0 && IsWindow(WORKERW.get() as HWND) != 0 { SetTimer(h, 9, 150, None); return; }
     let mut r: RECT = std::mem::zeroed();
     GetClientRect(h, &mut r);
-    let ww = CreateWindowExW(0, w("WorkerW").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE, 0, 0, r.right, r.bottom, h, 0 as _, GetModuleHandleW(ptr::null()), ptr::null());
+    let ww = CreateWindowExW(0, w("WorkerW").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, r.right, r.bottom, h, 0 as _, GetModuleHandleW(ptr::null()), ptr::null());
     SetWindowPos(ww, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); // under the icon list
     WORKERW.set(ww as isize);
     SetTimer(h, 9, 150, None);
@@ -366,6 +366,19 @@ unsafe fn web_wallpaper(child: HWND) -> bool {
     class[..len].iter().copied().eq("WPEDesktopCEFWindow".encode_utf16())
 }
 
+/// Without a live wallpaper the icon list and WorkerW paint on the same surface, and WorkerW, painted last, put its picture
+/// over the icons (they were gone after Wallpaper Engine closed, until a click). So it leaves out what the list covers then.
+/// Under a live wallpaper the list is a layer of its own and WorkerW is whole.
+unsafe fn keep_off_icons(ww: HWND, on: bool) {
+    use windows_sys::Win32::Graphics::Gdi::{RDW_ALLCHILDREN, RDW_INVALIDATE, RedrawWindow};
+    let style = GetWindowLongW(ww, GWL_STYLE) as u32;
+    let want = if on { style | WS_CLIPSIBLINGS } else { style & !WS_CLIPSIBLINGS };
+    if ww.is_null() || want == style { return; }
+    SetWindowLongW(ww, GWL_STYLE, want as i32);
+    SetWindowPos(ww, ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    if !on { RedrawWindow(ww, ptr::null(), ptr::null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN); } // the wallpaper's window, whole now
+}
+
 /// Checks for visible children inside WorkerW and updates live-alpha mode + non-fullscreen widget cutouts.
 pub unsafe fn check_live(h: HWND, list: HWND) {
     let ww = WORKERW.get() as HWND;
@@ -390,7 +403,9 @@ pub unsafe fn check_live(h: HWND, list: HWND) {
         }
     }
     wallpaper_input(h, list, &screens, &cutouts);
+    if !live { keep_off_icons(ww, true); } // before the list paints on the desktop again
     desk_alpha::set_live(h, list, live, cutouts);
+    if live { keep_off_icons(ww, false); }
 }
 
 /// The desktop's static picture background. false = none to paint.
