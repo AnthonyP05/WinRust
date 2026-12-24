@@ -643,7 +643,7 @@ pub(super) unsafe fn paint_ctx(dc: HDC, fonts: [HFONT; 3]) {
             let shape = CreateRoundRectRgn(mr.left, mr.top, mr.right + 1, mr.bottom + 1, rr(16), rr(16));
             ExtSelectClipRgn(dc, shape, RGN_AND);
             DeleteObject(shape);
-            ground(dc, mr);
+            ground(dc, mr, true);
         }
         for ((rc, a), (it, _)) in ctx_rects().into_iter().zip(&c.items) {
             if rc.bottom > mr.bottom - sc(4) {

@@ -643,7 +643,7 @@ unsafe fn paint(hwnd: HWND) {
     let of = SelectObject(dc, f_txt);
     fill(dc, cr, pal().bg, 0);
     let edge = if at_top() { cr.bottom - 1 } else { 0 };
-    fill(dc, RECT { left: 0, top: edge, right: cr.right, bottom: edge + 1 }, pal().line, 0);
+    fill(dc, RECT { left: 0, top: edge, right: cr.right, bottom: edge + 1 }, rim(pal().line), 0);
     let bg = background(bits, cr.right, cr.bottom);
 
     let (top, bot) = (sc(4), cr.bottom - sc(4));

@@ -100,8 +100,8 @@ pub(crate) unsafe fn mac_glass(hwnd: HWND) {
         DwmSetWindowAttribute(hwnd, 34, &none as *const u32 as _, 4);
     } else {
         i18n::style::set_glass(hwnd, 0, None);
-        let none = 0xFFFF_FFFFu32; // DWMWA_COLOR_DEFAULT
-        DwmSetWindowAttribute(hwnd, 34, &none as *const u32 as _, 4);
+        let line = if opt(Opt::Outline) != 0 { 0xFFFF_FFFFu32 } else { 0xFFFF_FFFE }; // DWMWA_COLOR_DEFAULT: Windows draws one around a rounded window / _NONE
+        DwmSetWindowAttribute(hwnd, 34, &line as *const u32 as _, 4);
     }
 }
 

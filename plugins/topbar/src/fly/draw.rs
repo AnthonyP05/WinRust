@@ -89,8 +89,10 @@ unsafe fn every(ms: u64) -> u64 {
 }
 
 /// What every panel and menu stands on in the styles without glass: the edge, the background and the pattern of the style.
-unsafe fn ground(dc: HDC, rc: RECT) {
-    fill(dc, rc, if style().light() { mix(pal().bg, pal().dim, 0.3) } else { mix(pal().bg, pal().text, 0.12) }, sc(16));
+/// `inside`: a menu that lies on a panel, of the same colour: always with its edge.
+unsafe fn ground(dc: HDC, rc: RECT, inside: bool) {
+    let line = if style().light() { mix(pal().bg, pal().dim, 0.3) } else { mix(pal().bg, pal().text, 0.12) };
+    fill(dc, rc, if inside { line } else { crate::rim(line) }, sc(16));
     fill(dc, inset(rc, 1), pal().bg, sc(16));
     winrust_common::style::backdrop(dc, inset(rc, 1), sc(100) as f32 / 100.0);
 }
@@ -122,7 +124,7 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     if style().glass() {
         crate::liquid::base(hw, bits, cr.right, cr.bottom, glass_radius(k), crate::liquid::Mat::Panel, false);
     } else {
-        ground(dc, cr);
+        ground(dc, cr, false);
     }
     drop(_pb);
     let _pc = crate::liquid::Span::new("  p-content");

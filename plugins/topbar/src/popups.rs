@@ -261,7 +261,7 @@ pub(super) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
             // drawn off screen first: painting every animation frame straight to the window flickered (#199)
             let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, r.right, r.bottom));
             let screen_bmp = SelectObject(dc, bmp);
-            fill(dc, r, pal().line, fly_px(12));
+            fill(dc, r, rim(pal().line), fly_px(12));
             fill(dc, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, fly_px(12));
             let over = over_idx();
             let cols = fly_cols(over.len());
@@ -477,7 +477,7 @@ unsafe fn paint_vol_osd(hwnd: HWND, wdc: HDC, r: RECT) {
     let old = SelectObject(dc, bmp);
     let border = if style().light() { mix(pal().bg, pal().dim, 0.28) } else { mix(pal().bg, pal().text, 0.14) };
     let rad = rr(16);
-    fill(dc, r, border, rad);
+    fill(dc, r, rim(border), rad);
     fill(dc, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, (rad - 2).max(0));
     paint_vol_osd_content(dc, r.right, r.bottom);
     BitBlt(wdc, 0, 0, r.right, r.bottom, dc, 0, 0, SRCCOPY);
@@ -775,7 +775,7 @@ pub(super) unsafe fn paint_notice_bar(dc: HDC, r: RECT) {
     let geo = notice_geo(dc);
     // a pill draws its glyph in a square this big, centred
     let sq = |rc: RECT, side: i32| RECT { left: (rc.left + rc.right - side) / 2, top: (rc.top + rc.bottom - side) / 2, right: (rc.left + rc.right + side) / 2, bottom: (rc.top + rc.bottom + side) / 2 };
-    fill(dc, r, pal().line, sc(14));
+    fill(dc, r, rim(pal().line), sc(14));
     fill(dc, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, sc(14));
     draw_thumb(dc, geo.thumb, &thumb_path);
     // the green dot: the save went well
@@ -920,7 +920,7 @@ pub(super) unsafe extern "system" fn tip_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
     if shot::notice_on() {
         paint_notice_bar(mdc, r);
     } else {
-        fill(mdc, r, pal().line, sc(8));
+        fill(mdc, r, rim(pal().line), sc(8));
         fill(mdc, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, sc(8));
         let f = tip_font();
         let of = SelectObject(mdc, f);
